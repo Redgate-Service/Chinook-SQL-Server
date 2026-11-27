@@ -57,7 +57,7 @@ jobs:
     steps:
       # Checks out the whole ChinookSQL repo - the project is in SqlServer/, the shared rules, unit tests and scripts in Shared_Files/
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Local environment variables (SQLSERVER_BUILD_*), CLI install check, Flyway auth
       - name: Flyway job setup
@@ -137,7 +137,7 @@ jobs:
       - name: Upload Test Results
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tSQLt-Test-Results-${{ github.run_number }}
           overwrite: true
@@ -153,7 +153,7 @@ jobs:
 
       # Was PublishHtmlReport@1 - download the report from the run summary page
       - name: Publish HTML Report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Flyway-CI-Check-Report-${{ github.run_number }}
           overwrite: true
@@ -162,7 +162,7 @@ jobs:
       # Publish all the validated Flyway Project files as a build artifact (was CopyFiles@2 + PublishBuildArtifacts@1)
       - name: Publish Build Artifact
         if: env.PUBLISH_ARTIFACTS == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Flyway-CI-${{ github.run_number }}
           overwrite: true

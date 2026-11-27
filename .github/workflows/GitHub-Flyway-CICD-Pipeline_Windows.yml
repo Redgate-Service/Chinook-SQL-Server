@@ -72,7 +72,7 @@ jobs:
     steps:
       # Checks out the whole ChinookSQL repo - the project is in SqlServer/, the shared rules, unit tests and scripts in Shared_Files/
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Local environment variables (SQLSERVER_BUILD_*), CLI install check, Flyway auth
       - name: Flyway job setup
@@ -99,7 +99,7 @@ jobs:
       # Publish all the validated Flyway Project files as a build artifact (was CopyFiles@2 + PublishBuildArtifacts@1)
       - name: Publish Build Artifact
         if: env.PUBLISH_ARTIFACTS == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Flyway-CI-${{ github.run_number }}
           overwrite: true
@@ -121,7 +121,7 @@ jobs:
       GENERATE_REPORT: "true" # Turn to false to skip the CHECK report tasks
     steps:
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Local environment variables (SQLSERVER_TEST_*), CLI install check, Flyway auth
       - name: Flyway job setup
@@ -133,7 +133,7 @@ jobs:
       # Pre-Req - Download Build Artifact
       - name: Download Build Artifact
         if: env.GENERATE_REPORT == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Flyway-CI-${{ github.run_number }}
           path: ${{ runner.temp }}/Flyway-CI
@@ -150,7 +150,7 @@ jobs:
       # Step 3 - Publish Check Report (was PublishHtmlReport@1 + PublishBuildArtifacts@1) - download it from the run summary page
       - name: Publish Check Report
         if: env.GENERATE_REPORT == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Flyway-CD-Reports-Test-${{ github.run_number }}
           overwrite: true
@@ -167,7 +167,7 @@ jobs:
       TARGET_ENVIRONMENT: "Test" # This variable refers to the environment name present in the Flyway Projects TOML file.
     steps:
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Flyway job setup
         uses: ./.github/actions/flyway-job-setup
@@ -176,7 +176,7 @@ jobs:
 
       # Pre-Req - Download Build Artifact
       - name: Download Build Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Flyway-CI-${{ github.run_number }}
           path: ${{ runner.temp }}/Flyway-CI
@@ -201,7 +201,7 @@ jobs:
       GENERATE_REPORT: "true" # Turn to false to skip the CHECK report tasks
     steps:
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Local environment variables (SQLSERVER_PROD_*), CLI install check, Flyway auth
       - name: Flyway job setup
@@ -213,7 +213,7 @@ jobs:
       # Pre-Req - Download Build Artifact
       - name: Download Build Artifact
         if: env.GENERATE_REPORT == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Flyway-CI-${{ github.run_number }}
           path: ${{ runner.temp }}/Flyway-CI
@@ -230,7 +230,7 @@ jobs:
       # Step 3 - Publish Check Report (was PublishHtmlReport@1 + PublishBuildArtifacts@1) - download it from the run summary page
       - name: Publish Check Report
         if: env.GENERATE_REPORT == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Flyway-CD-Reports-Prod-${{ github.run_number }}
           overwrite: true
@@ -247,7 +247,7 @@ jobs:
       TARGET_ENVIRONMENT: "Prod" # This variable refers to the environment name present in the Flyway Projects TOML file.
     steps:
       - name: Checkout ChinookSQL
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Flyway job setup
         uses: ./.github/actions/flyway-job-setup
@@ -256,7 +256,7 @@ jobs:
 
       # Pre-Req - Download Build Artifact
       - name: Download Build Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Flyway-CI-${{ github.run_number }}
           path: ${{ runner.temp }}/Flyway-CI

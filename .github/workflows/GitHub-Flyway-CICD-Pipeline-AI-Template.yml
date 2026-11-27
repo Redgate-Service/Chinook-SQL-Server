@@ -63,7 +63,7 @@ jobs:
       # The whole repo (the database project folder plus Shared_Files) - always the development branch,
       # whichever branch the workflow was started from. checkout's default clean wipes leftovers from a previous run.
       - name: Checkout repo (development branch)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.developmentBranch }}
 
@@ -141,7 +141,7 @@ jobs:
 
       - name: Publish Capture Transcript (for debugging)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Agent-Capture-Transcript-${{ github.run_number }}
           overwrite: true
@@ -173,7 +173,7 @@ jobs:
 
       - name: Publish Generate Transcript (for debugging)
         if: always() && env.CAPTURE_STATUS == 'captured'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Agent-Generate-Transcript-${{ github.run_number }}
           overwrite: true
@@ -196,7 +196,7 @@ jobs:
 
       - name: Publish AI Migration Report
         if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Migration-Report-${{ github.run_number }}
           overwrite: true
@@ -210,7 +210,7 @@ jobs:
       # Publishes the generated files for the next job to download.
       - name: Publish Generated Migration Files
         if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GeneratedMigration-${{ github.run_number }}
           overwrite: true
@@ -259,20 +259,20 @@ jobs:
     steps:
       # Push access comes from the job's GITHUB_TOKEN (permissions: contents: write in the caller).
       - name: Checkout repo (development branch)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.developmentBranch }}
 
       # Downloads the migration files generated in the previous job.
       - name: Download Generated Migration Files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: GeneratedMigration-${{ github.run_number }}
           path: ${{ runner.temp }}/GeneratedMigration
 
       # Downloads the AI-generated report and structured facts about the migration.
       - name: Download AI Facts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: AI-Migration-Report-${{ github.run_number }}
           path: ${{ runner.temp }}/AIReport

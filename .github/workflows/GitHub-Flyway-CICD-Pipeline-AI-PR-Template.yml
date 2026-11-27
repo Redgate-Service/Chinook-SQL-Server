@@ -84,7 +84,7 @@ jobs:
       # script we generate is committed ON TOP of the author's work and can be pushed straight back.
       # Full history (fetch-depth 0) is needed to find where the branch left development.
       - name: Checkout repo (PR source branch)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
@@ -199,7 +199,7 @@ jobs:
 
       - name: Publish Agent Transcript (for debugging)
         if: always() && (env.PR_SCENARIO == 'generate' || env.PR_SCENARIO == 'migration_only')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Agent-PR-Transcript-${{ github.run_number }}
           overwrite: true
@@ -265,7 +265,7 @@ jobs:
 
       - name: Publish AI Migration Report
         if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Migration-Report-${{ github.run_number }}
           overwrite: true

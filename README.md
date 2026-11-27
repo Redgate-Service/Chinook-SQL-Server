@@ -58,7 +58,8 @@ Values containing `PASSWORD` or `TOKEN` are masked in workflow logs.
 ## One-time GitHub setup
 
 1. **Self-hosted runner**: register a Windows runner on this repo with the default `self-hosted` and `windows`
-   labels. Give it PowerShell 7 (`pwsh`), Flyway CLI, Git, the `SqlServer` PowerShell module (for the tSQLt steps),
+   labels, using runner version 2.327.1 or newer (the checkout and artifact actions run on Node 24, which the
+   runner bundles - nothing to install). Give it PowerShell 7 (`pwsh`), Flyway CLI, Git, the `SqlServer` PowerShell module (for the tSQLt steps),
    and your AI CLI (`claude`). The runner service account needs SQL Server access, because the connections use
    Windows Integrated Security.
 2. **Public repo + self-hosted runner**: a pull request from a fork runs the fork's own copy of the workflows on
