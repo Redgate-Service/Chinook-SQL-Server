@@ -1,0 +1,47 @@
+# Common start of every Flyway job in this repo's workflows (replaces the repeated
+# "Flyway CLI - Install Check" / "Flyway Authentication" steps in the ADO pipelines). Run it straight
+# after checking out the repo - it uses Shared_Files/ and SqlServer/ from that checkout.
+#
+# Nothing here reads GitHub secrets - every setting comes from environment variables on the
+# self-hosted runner machine (see Shared_Files/GitHub/scripts/import-local-env.ps1).
+
+name: "Flyway job setup"
+description: "Load local runner environment variables, optionally install Flyway CLI, and authenticate Flyway"
+
+inputs:
+  env-prefix:
+    description: 'Prefix of the machine environment variables for this stage, e.g. "SQLSERVER_TEST" (the old ADO variable group "SqlServer_Test")'
+    required: true
+  flyway-auth:
+    description: '"false" skips flyway auth in this job (it is also skipped when FLYWAY_AUTH_DISABLED=true on the machine)'
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Load local environment variables (${{ inputs.env-prefix }}_*)
+      shell: pwsh
+      run: '& "$env:GITHUB_WORKSPACE\Shared_Files\GitHub\scripts\import-local-env.ps1" -Prefix "${{ inputs.env-prefix }}"'
+
+    # Optional - for ephemeral runners. Enabled by setting FLYWAY_CLI_INSTALL=true on the machine.
+    - name: Flyway CLI - Install Check
+      if: env.FLYWAY_CLI_INSTALL == 'true'
+      shell: pwsh
+      run: |
+        $scriptPath = "$env:GITHUB_WORKSPACE\SqlServer\scripts\Flyway_DownloadAndInstallCLI.ps1"
+        if (Test-Path $scriptPath) {
+          Write-Host "Script found. Running Flyway_DownloadAndInstallCLI.ps1..."
+          & $scriptPath
+          Write-Host "Updating PATH to include Flyway CLI Path"
+          Add-Content -Path $env:GITHUB_PATH -Value $env:FLYWAY_INSTALL_DIRECTORY -Encoding utf8
+        }
+        else {
+          Write-Host "::error::Script not found at path $scriptPath"
+          exit 1
+        }
+
+    # Flyway License Authentication (skipped when FLYWAY_AUTH_DISABLED=true on the machine)
+    - name: Flyway Authentication
+      if: inputs.flyway-auth == 'true' && env.FLYWAY_AUTH_DISABLED != 'true'
+      shell: pwsh
+      run: flyway auth -IAgreeToTheEula "-email=$env:FLYWAY_EMAIL" "-token=$env:FLYWAY_TOKEN"

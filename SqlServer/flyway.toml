@@ -1,0 +1,186 @@
+databaseType = "SqlServer"
+id = "8b36be0e-9b68-4a97-bd38-09f2016303e6"
+name = "Chinook (SQL Server)"
+
+[environments.Build]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Build;encrypt=true;integratedSecurity=true;trustServerCertificate=true"
+displayName = "Build Database"
+provisioner = "backup"
+
+[environments.Build.resolvers.backup]
+backupFilePath = "C:\\git\\AzureDevOps\\Chinook\\github\\SqlServer\\migrations\\Chinook.bak"
+backupVersion = "001"
+
+  [environments.Build.resolvers.backup.sqlserver]
+  generateWithMove = true
+
+[environments.Check]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Check;encrypt=true;integratedSecurity=true;trustServerCertificate=true"
+displayName = "Check Database"
+provisioner = "backup"
+
+[environments.Check.resolvers.backup]
+backupFilePath = "C:\\git\\AzureDevOps\\Chinook\\github\\SqlServer\\migrations\\Chinook.bak"
+backupVersion = "001"
+
+  [environments.Check.resolvers.backup.sqlserver]
+  generateWithMove = true
+
+[environments.Prod]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook;encrypt=true;integratedSecurity=true;trustServerCertificate=true"
+displayName = "Production Database"
+
+[environments.Test]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Test;encrypt=true;integratedSecurity=true;trustServerCertificate=true"
+displayName = "Test Database"
+
+[environments.development]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Dev;encrypt=true;integratedSecurity=true;trustServerCertificate=true"
+displayName = "Development database"
+
+[environments.shadow]
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Shadow;encrypt=mandatory;integratedSecurity=true;trustServerCertificate=true"
+provisioner = "backup"
+
+[environments.shadow.resolvers.backup]
+backupFilePath = "C:\\git\\AzureDevOps\\Chinook\\github\\SqlServer\\migrations\\Chinook.bak"
+backupVersion = "001"
+
+  [environments.shadow.resolvers.backup.sqlserver]
+  generateWithMove = true
+
+[flyway]
+baselineOnMigrate = true
+baselineVersion = "001"
+callbackLocations = [ "filesystem:callbacks" ]
+defaultSchema = "dbo"
+errorOverrides = [ "S0001:0:I-" ]
+locations = [ "filesystem:migrations" ]
+mixed = true
+outOfOrder = true
+schemaModelLocation = "schema-model"
+validateMigrationNaming = true
+
+  [flyway.check]
+  rulesConfig = "C:\\git\\AzureDevOps\\Chinook\\github\\Shared_Files\\sqlfluff.cfg"
+  rulesLocation = "C:\\git\\AzureDevOps\\Chinook\\github\\Shared_Files\\Rules"
+  sqlfluffCustomRulesPath = "C:\\git\\AzureDevOps\\Chinook\\github\\Shared_Files\\sqlfluffRules"
+  rulesDialect = "tsql"
+
+    [flyway.check.code]
+    failOnError = false
+    noqaSeverity = "ERROR"
+
+[flyway.sqlserver.clean]
+mode = "all"
+
+  [flyway.generate]
+  types = [ "versioned", "undo" ]
+
+[flywayDesktop]
+enableMigrations = true
+developmentEnvironment = "development"
+shadowEnvironment = "shadow"
+
+  [flywayDesktop.generate]
+  undoScripts = true
+
+[redgateCompare]
+filterFile = "filter.rgf"
+
+  [[redgateCompare.staticDataTables]]
+  schema = "dbo"
+  table = "AppConfig"
+
+  [redgateCompare.sqlserver]
+  filterFile = "Filter.scpf"
+
+[redgateCompare.sqlserver.options.behavior]
+addCreateOrAlterForRerunnableScripts = true
+addDropAndCreateForRerunnableScripts = false
+addNoPopulationToFulltextIndexes = false
+addObjectExistenceChecks = true
+addOnlineOnWhenCreatingIndexesOrAlteringColumns = false
+addWithEncryption = false
+considerNextFilegroupInPartitionSchemes = true
+decryptEncryptedObjects = true
+disableAutoColumnMapping = false
+dontUseAlterAssemblyToChangeClrObjects = false
+forbidDuplicateTableStorageSettings = false
+forceColumnOrder = false
+ignoreMigrationScripts = false
+includeDependencies = true
+includeRoleExistenceChecks = true
+includeSchemaExistenceChecks = true
+inlineFulltextFields = false
+inlineTableObjects = false
+useCaseSensitiveObjectDefinition = false
+useDatabaseCompatibilityLevel = false
+useSetStatementsInScriptDatabaseInfo = false
+writeAssembliesAsDlls = false
+
+[redgateCompare.sqlserver.options.ignores]
+ignoreAuthorizationOnSchemaObjects = false
+ignoreBindings = false
+ignoreChangeTracking = false
+ignoreCollations = true
+ignoreComments = false
+ignoreDataCompression = true
+ignoreDataSyncSchema = false
+ignoreDatabaseAndServerNameInSynonyms = true
+ignoreDmlTriggers = false
+ignoreDynamicDataMasking = false
+ignoreEventNotificationsOnQueues = false
+ignoreExtendedProperties = false
+ignoreFileGroupsPartitionSchemesAndPartitionFunctions = true
+ignoreFillFactorAndIndexPadding = true
+ignoreFullTextIndexing = false
+ignoreIdentitySeedAndIncrementValues = false
+ignoreIndexes = false
+ignoreInsteadOfTriggers = false
+ignoreInternallyUsedMicrosoftExtendedProperties = false
+ignoreLockPropertiesOfIndexes = false
+ignoreNocheckAndWithNocheck = false
+ignoreNotForReplication = true
+ignoreNullabilityOfColumns = false
+ignorePerformanceIndexes = false
+ignorePermissions = false
+ignoreReplicationTriggers = true
+ignoreSchemas = false
+ignoreSensitivityClassifications = false
+ignoreSetQuotedIdentifierAndSetAnsiNullsStatements = true
+ignoreSquareBracketsInObjectNames = false
+ignoreStatistics = true
+ignoreStatisticsIncremental = false
+ignoreStatisticsNoRecomputePropertyOnIndexes = false
+ignoreSystemNamedConstraintAndIndexNames = false
+ignoreTsqltFrameworkAndTests = true
+ignoreUserProperties = true
+ignoreUsersPermissionsAndRoleMemberships = true
+ignoreWhiteSpace = true
+ignoreWithElementOrder = true
+ignoreWithEncryption = false
+ignoreWithNoCheck = true
+
+[redgateCompare.sqlserver.data.options.mapping]
+includeTimestampColumns = false
+useCaseSensitiveObjectDefinition = true
+
+[redgateCompare.sqlserver.data.options.comparison]
+compressTemporaryFiles = false
+forceBinaryCollation = false
+treatEmptyStringAsNull = false
+trimTrailingWhiteSpace = false
+useChecksumComparison = false
+useMaxPrecisionForFloatComparison = false
+
+[redgateCompare.sqlserver.data.options.deployment]
+disableDdlTriggers = true
+disableDmlTriggers = false
+disableForeignKeys = false
+dontIncludeCommentsInScript = false
+dropPrimaryKeysIndexesAndUniqueConstraints = false
+reseedIdentityColumns = false
+skipIntegrityChecksForForeignKeys = false
+transportClrDataTypesAsBinary = false
+useExistenceChecks = false

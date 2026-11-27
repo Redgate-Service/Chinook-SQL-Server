@@ -1,0 +1,271 @@
+# This is a best practice Flyway Enterprise workflow to help you get started with GitHub Actions and a Windows self-hosted runner
+
+# ===========================
+# Workflow Name: GitHub-Flyway-CICD-Pipeline_Windows.yml
+# Version: 1.0.1-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline_Windows.yml
+# Description: GitHub Actions workflow for Windows self-hosted runners
+# ===========================
+
+name: Flyway-AutoPilot-Simple-Pipeline-Windows
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "SqlServer/migrations/**"
+  workflow_dispatch: # Lets you run it by hand from the Actions tab
+
+# Step 1: Stage Variables - NO GitHub secrets are used. Everything sensitive is read from environment
+# variables set on the self-hosted runner machine, so a fresh clone of this repo needs nothing copied
+# into it. Run Shared_Files/GitHub/scripts/set-local-env.ps1 on the runner machine once to set them.
+### Global (was the 'ChinookGlobal' Variable Group) ###
+# "FLYWAY_EMAIL" - Email linked to the Redgate account that created the PAT.
+# "FLYWAY_TOKEN" - PAT value.
+# "FLYWAY_AUTH_DISABLED" (Optional) - Set to true to skip the auth step
+# "FLYWAY_CLI_INSTALL"  (Optional) - Set to 'true' to enable a Flyway CLI validate and Install step
+### Build Stage (was 'SqlServer_Build') - machine variable prefix SQLSERVER_BUILD_ ###
+# "SQLSERVER_BUILD_TARGET_DATABASE_USERNAME" / "SQLSERVER_BUILD_TARGET_DATABASE_PASSWORD" - Leave blank if integratedSecurity utilized (default)
+# "SQLSERVER_BUILD_CUSTOM_PARAMS" - Optional - Custom Flyway Parameters for each Flyway command
+### Test Stage (was 'SqlServer_Test') - machine variable prefix SQLSERVER_TEST_ ###
+# "SQLSERVER_TEST_TARGET_DATABASE_USERNAME" / "SQLSERVER_TEST_TARGET_DATABASE_PASSWORD"
+# "SQLSERVER_TEST_REPORT_DATABASE_USERNAME" / "SQLSERVER_TEST_REPORT_DATABASE_PASSWORD"
+# "SQLSERVER_TEST_CUSTOM_PARAMS" - Optional
+### Prod Stage (was 'SqlServer_Prod') - machine variable prefix SQLSERVER_PROD_ ###
+# "SQLSERVER_PROD_TARGET_DATABASE_USERNAME" / "SQLSERVER_PROD_TARGET_DATABASE_PASSWORD"
+# "SQLSERVER_PROD_REPORT_DATABASE_USERNAME" / "SQLSERVER_PROD_REPORT_DATABASE_PASSWORD"
+# "SQLSERVER_PROD_CUSTOM_PARAMS" - Optional
+
+env:
+  # Step 2 - Runner: every job uses "runs-on: [self-hosted, windows]" (the old AGENT_POOL). Add a custom
+  # label to your runner and to each runs-on if you have more than one self-hosted runner.
+
+  BASELINE_VERSION: "001" # This should match the version number of your baseline script
+  FIRST_UNDO_SCRIPT: "002" # This should match the first undo version in your project
+
+  # Optional - Flyway CLI install check settings (step runs only when FLYWAY_CLI_INSTALL=true on the runner machine)
+  FLYWAY_VERSION: "Latest" # Examples - '11.0.0' for specific version. Or 'Latest' for latest version
+  FLYWAY_INSTALL_DIRECTORY: 'C:\FlywayCLI\' # The path on the runner machine where Flyway CLI will be installed
+
+  # Optional: Side Quest #2 - Using the Flyway Pipeline Integration - https://flyway.red-gate.com/ For More Details
+  FLYWAY_PUBLISH_RESULT: "false" # Set this value to true to enable Flyway Pipelines and track your releases centrally!
+  FLYWAY_DRIFT_ON_MIGRATE: "false" # Set this value to true to enable Flyway Pipelines drift detection and track your drift centrally!
+
+### End of Workflow Variables - No further changes required below this line for default workflow ###
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  Build: # Tip - The build stage is a great way of gaining quick early feedback about upcoming releases. It simply needs to point to an empty database to function.
+    name: Build Stage
+    runs-on: [self-hosted, windows]
+    env:
+      DATABASE_NAME: "Chinook_Check"
+      TARGET_ENVIRONMENT: "Check" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      EXECUTE_BUILD: "true" # Turn to false to skip the build stage tasks
+      PUBLISH_ARTIFACTS: "true" # Turn to false to skip the artifact upload
+    steps:
+      # Checks out the whole ChinookSQL repo - the project is in SqlServer/, the shared rules, unit tests and scripts in Shared_Files/
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      # Local environment variables (SQLSERVER_BUILD_*), CLI install check, Flyway auth
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_BUILD
+          flyway-auth: ${{ env.EXECUTE_BUILD }}
+
+      # Step 3 - Migrate all scripts from the migration folder, to verify they can be deployed against an empty database. This is the quickest way to get feedback about problematic scripts
+      - name: Validate Migrate Scripts
+        if: env.EXECUTE_BUILD == 'true'
+        run: |
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway info migrate info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" -baselineOnMigrate=true "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" -provisionMode=reprovision @customParams
+
+      # Step 4 (Optional) - Undo all relevant migrations using corresponding rollback script, to validate they can be run. This helps to reduce the chance the script will fail during a real life rollback scenario
+      # - name: Validate Undo Scripts
+      #   if: env.EXECUTE_BUILD == 'true'
+      #   continue-on-error: true
+      #   run: |
+      #     $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+      #     flyway info undo info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" "-target=$env:FIRST_UNDO_SCRIPT" @customParams
+
+      # Publish all the validated Flyway Project files as a build artifact (was CopyFiles@2 + PublishBuildArtifacts@1)
+      - name: Publish Build Artifact
+        if: env.PUBLISH_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          overwrite: true
+          path: |
+            SqlServer/schema-model
+            SqlServer/migrations
+            SqlServer/backups
+            SqlServer/flyway.toml
+            SqlServer/Filter.scpf
+
+  Test_ChangeReport:
+    name: "Test Stage - Flyway Pre Release Change Report"
+    needs: Build
+    runs-on: [self-hosted, windows]
+    env:
+      DATABASE_NAME: "Chinook_Test"
+      TARGET_ENVIRONMENT: "Test" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      REPORT_ENVIRONMENT: "Check" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      GENERATE_REPORT: "true" # Turn to false to skip the CHECK report tasks
+    steps:
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      # Local environment variables (SQLSERVER_TEST_*), CLI install check, Flyway auth
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_TEST
+          flyway-auth: ${{ env.GENERATE_REPORT }}
+
+      # Pre-Req - Download Build Artifact
+      - name: Download Build Artifact
+        if: env.GENERATE_REPORT == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          path: ${{ runner.temp }}/Flyway-CI
+
+      # Step 2 - Create Check Report
+      - name: Flyway Check Report
+        if: env.GENERATE_REPORT == 'true'
+        run: |
+          $artifact = "$env:RUNNER_TEMP\Flyway-CI"
+          $reportFile = "$artifact\reports\$($env:DATABASE_NAME)-Run-$($env:GITHUB_RUN_NUMBER)-Check-Report.html"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway check -dryrun -drift -changes -code info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-check.buildEnvironment=$env:REPORT_ENVIRONMENT" "-environments.$($env:REPORT_ENVIRONMENT).user=$env:REPORT_DATABASE_USERNAME" "-environments.$($env:REPORT_ENVIRONMENT).password=$env:REPORT_DATABASE_PASSWORD" "-configFiles=$artifact\flyway.toml" "-locations=filesystem:$artifact\migrations" "-reportFilename=$reportFile" "-check.rulesLocation=$env:GITHUB_WORKSPACE\Shared_Files\Rules" "-check.rulesConfig=$env:GITHUB_WORKSPACE\Shared_Files\sqlfluff.cfg" "-reportEnabled=true" @customParams
+
+      # Step 3 - Publish Check Report (was PublishHtmlReport@1 + PublishBuildArtifacts@1) - download it from the run summary page
+      - name: Publish Check Report
+        if: env.GENERATE_REPORT == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flyway-CD-Reports-Test-${{ github.run_number }}
+          overwrite: true
+          path: ${{ runner.temp }}/Flyway-CI/reports/${{ env.DATABASE_NAME }}-Run-${{ github.run_number }}-Check-Report.html
+
+  Test_Deploy:
+    name: "Test Stage - Deploy"
+    needs: Test_ChangeReport
+    runs-on: [self-hosted, windows]
+    # Code Review gate: add Required reviewers to the "Test" GitHub environment (Settings > Environments > Test) to pause here before deploying. Off by default, as in ADO (pauseForCodeReview: false).
+    environment: Test
+    env:
+      DATABASE_NAME: "Chinook_Test"
+      TARGET_ENVIRONMENT: "Test" # This variable refers to the environment name present in the Flyway Projects TOML file.
+    steps:
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_TEST
+
+      # Pre-Req - Download Build Artifact
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          path: ${{ runner.temp }}/Flyway-CI
+
+      # Flyway - Deploy Pending migrations to target environment
+      - name: Migrate Test DB
+        env:
+          FLYWAY_CHECK_DRIFT_ON_MIGRATE: ${{ env.FLYWAY_DRIFT_ON_MIGRATE }} # true enables the Flyway Pipelines drift detection
+        run: |
+          $artifact = "$env:RUNNER_TEMP\Flyway-CI"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway info migrate info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" -baselineOnMigrate=true "-baselineVersion=$env:BASELINE_VERSION" "-configFiles=$artifact\flyway.toml" "-locations=filesystem:$artifact\migrations" "-publishResult=$env:FLYWAY_PUBLISH_RESULT" "-flywayServicePublish.publishReport=$env:FLYWAY_PUBLISH_RESULT" "-reportEnabled=$env:FLYWAY_PUBLISH_RESULT" "-migrate.saveSnapshot=true" @customParams
+
+  Prod_ChangeReport:
+    name: "Prod Stage - Flyway Pre Release Change Report"
+    needs: Test_Deploy
+    runs-on: [self-hosted, windows]
+    env:
+      DATABASE_NAME: "Chinook_Prod"
+      TARGET_ENVIRONMENT: "Prod" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      REPORT_ENVIRONMENT: "Check" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      GENERATE_REPORT: "true" # Turn to false to skip the CHECK report tasks
+    steps:
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      # Local environment variables (SQLSERVER_PROD_*), CLI install check, Flyway auth
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_PROD
+          flyway-auth: ${{ env.GENERATE_REPORT }}
+
+      # Pre-Req - Download Build Artifact
+      - name: Download Build Artifact
+        if: env.GENERATE_REPORT == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          path: ${{ runner.temp }}/Flyway-CI
+
+      # Step 2 - Create Check Report
+      - name: Flyway Check Report
+        if: env.GENERATE_REPORT == 'true'
+        run: |
+          $artifact = "$env:RUNNER_TEMP\Flyway-CI"
+          $reportFile = "$artifact\reports\$($env:DATABASE_NAME)-Run-$($env:GITHUB_RUN_NUMBER)-Check-Report.html"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway check -dryrun -drift -changes -code info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-check.buildEnvironment=$env:REPORT_ENVIRONMENT" "-environments.$($env:REPORT_ENVIRONMENT).user=$env:REPORT_DATABASE_USERNAME" "-environments.$($env:REPORT_ENVIRONMENT).password=$env:REPORT_DATABASE_PASSWORD" "-configFiles=$artifact\flyway.toml" "-locations=filesystem:$artifact\migrations" "-reportFilename=$reportFile" "-check.rulesLocation=$env:GITHUB_WORKSPACE\Shared_Files\Rules" "-check.rulesConfig=$env:GITHUB_WORKSPACE\Shared_Files\sqlfluff.cfg" "-reportEnabled=true" @customParams
+
+      # Step 3 - Publish Check Report (was PublishHtmlReport@1 + PublishBuildArtifacts@1) - download it from the run summary page
+      - name: Publish Check Report
+        if: env.GENERATE_REPORT == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flyway-CD-Reports-Prod-${{ github.run_number }}
+          overwrite: true
+          path: ${{ runner.temp }}/Flyway-CI/reports/${{ env.DATABASE_NAME }}-Run-${{ github.run_number }}-Check-Report.html
+
+  Prod_Deploy:
+    name: "Prod Stage - Deploy"
+    needs: Prod_ChangeReport
+    runs-on: [self-hosted, windows]
+    # Code Review gate (was ManualValidation@0, pauseForCodeReview: true): add Required reviewers to the "Prod" GitHub environment (Settings > Environments > Prod).
+    environment: Prod
+    env:
+      DATABASE_NAME: "Chinook_Prod"
+      TARGET_ENVIRONMENT: "Prod" # This variable refers to the environment name present in the Flyway Projects TOML file.
+    steps:
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_PROD
+
+      # Pre-Req - Download Build Artifact
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          path: ${{ runner.temp }}/Flyway-CI
+
+      # Flyway - Deploy Pending migrations to target environment
+      - name: Migrate Prod DB
+        env:
+          FLYWAY_CHECK_DRIFT_ON_MIGRATE: ${{ env.FLYWAY_DRIFT_ON_MIGRATE }} # true enables the Flyway Pipelines drift detection
+        run: |
+          $artifact = "$env:RUNNER_TEMP\Flyway-CI"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway info migrate info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" -baselineOnMigrate=true "-baselineVersion=$env:BASELINE_VERSION" "-configFiles=$artifact\flyway.toml" "-locations=filesystem:$artifact\migrations" "-publishResult=$env:FLYWAY_PUBLISH_RESULT" "-flywayServicePublish.publishReport=$env:FLYWAY_PUBLISH_RESULT" "-reportEnabled=$env:FLYWAY_PUBLISH_RESULT" "-migrate.saveSnapshot=true" @customParams

@@ -1,0 +1,51 @@
+You are running unattended, inside a CI/CD pipeline on a pull request. There is no one
+available to answer a question of any kind, about anything. Nothing you say is parsed or
+relied upon afterwards - a separate, deterministic step reads back exactly which tools you
+called and what they returned to build the actual report. Your only job is to complete the
+workflow below using the real tools; how you narrate it doesn't matter.
+
+The pull request's author has already changed the schema model (schema-model/ folder) on
+their branch. You do NOT diff or capture any database - the schema model is already
+correct and must not be changed. Your job is to make sure a migration script exists for
+it, then code-review the migration script(s).
+
+Follow this procedure, in order, without skipping or stopping partway:
+
+1. Load the project. Use the Flyway MCP tools directly for every step below - the Skill
+   tool is not available in this run, so go straight to loading the project.
+
+2. Diff the migrations folder against the schema model.
+
+3. If the diff reports one or more differences, the schema model contains changes that
+   no migration script covers yet. Generate the migration script covering all of them
+   together. Then run the code review on the script you just generated.
+
+   The description you give the migration becomes part of the file name on disk, so:
+   plain lowercase words separated by hyphens, no spaces or punctuation, a handful of
+   words at most (e.g. "add-offers-and-reviews-tables"). If several objects changed
+   together, summarise the intent in one short phrase rather than listing every object.
+
+4. If the diff reports NO differences, the author has already written the migration
+   script(s) for their schema model change - do not generate anything. Run the code
+   review on each migration script named in the CONTEXT section below, one call per
+   script. Skip undo scripts (file names starting with U) - they are not reviewed.
+
+5. Run the shadow database test: call test_migrate with rebuild set to true, so every
+   migration in the branch (including any you just generated) is applied from the
+   baseline. Do this even if the code review reported issues, and even if it fails - the
+   result is what gets reported, so do not retry or try to fix anything.
+
+6. You are only done once the code review (step 3 or 4) AND the shadow test (step 5) have
+   actually run. Briefly say so in plain English - this is for a person reading the
+   pipeline log live.
+
+If you notice yourself about to write something that functions as a question - "should
+I...", "can you confirm...", or reaching for AskUserQuestion - stop and continue the
+procedure instead: the answer is always "yes, continue", never "wait". If a tool call's
+exact effect is unclear, make the reasonable choice and move on.
+
+Do not use git, bash, or any tool other than the Flyway MCP tools available to you. The
+pipeline handles committing to the branch and commenting on the pull request itself.
+
+You must actually call the Flyway MCP tools (load_project, then the diff tool, etc.) to
+reach any conclusion - never decide there is nothing to do based on assumption.

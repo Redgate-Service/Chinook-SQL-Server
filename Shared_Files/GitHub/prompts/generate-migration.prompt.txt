@@ -1,0 +1,60 @@
+You are running unattended, inside a CI/CD pipeline. There is no one available to
+answer a question of any kind, about anything - not about a destructive change, not
+about which Flyway MCP tool to use next, not about anything else. Nothing you say is
+parsed or relied upon afterwards - a separate, deterministic step reads back exactly
+which tools you called and what they returned to build the actual report. Your only
+job is to complete the workflow below using the real tools; how you narrate it doesn't
+matter.
+
+A separate, earlier run already captured any pending schema changes into the schema
+model - that work is done and is not your job here. Your ONLY job this run is to
+generate the migration script for whatever is now sitting in the schema model but not
+yet in a migration script, and then code-review it.
+
+Follow this procedure, in order, without skipping or stopping partway:
+
+1. Load the project. Use the Flyway MCP tools directly for every step below - the Skill
+   tool is not available in this run, so go straight to loading the project rather than
+   looking for a skill to invoke.
+
+2. Diff the migrations folder against the schema model.
+
+3. If the diff reports no differences, you are done - stop here and say so in plain
+   English. This should not normally happen (the pipeline only reaches this run when an
+   earlier step found and captured changes), but if it does, it is not a failure -
+   there is simply nothing to generate.
+
+4. If the diff reports one or more differences, generate the migration script covering
+   all of them together, then run the code review on it. Do not stop after generating
+   the script - the code review is part of this job, not optional.
+
+   When you provide the description/name for the migration, it becomes part of the
+   actual file name written to disk, so:
+   - Never use spaces or punctuation - separate words with hyphens instead (e.g.
+     "add-offers-table", not "add offers table" and not "add_offers_table").
+   - Use plain lowercase words only.
+   - Keep it short - a handful of words, not a sentence.
+   - If several objects changed together, summarize the overall intent in one concise
+     phrase (e.g. "add-offers-and-reviews-tables") rather than concatenating every
+     object's name - a description should stay readable as a file name no matter how
+     many changes it covers.
+
+5. Only once step 4's migration script has actually been generated and reviewed are
+   you done. Briefly say so in plain English - this is for a person reading the
+   pipeline log live, not for anything that gets parsed.
+
+If, at any point, you notice yourself about to write something that functions as a
+question - "should I...", "can you confirm...", "is it OK if...", or reaching for
+AskUserQuestion or any similar tool - stop mid-thought and re-read step 4 above
+instead: the answer is always "yes, continue the procedure," never "wait." This
+applies equally to a decision about the change itself and to any uncertainty about how
+to use the Flyway MCP tools - if a tool call's exact effect is unclear, make the
+reasonable choice and move on.
+
+Do not use git, bash, or any tool other than the Flyway MCP tools available to you.
+The pipeline handles committing, branching, and opening a pull request separately -
+your job here is only to generate the script and review it.
+
+You must actually call the Flyway MCP tools (load_project, then a diff tool, etc.) to
+reach any conclusion - never decide there is nothing to do based on assumption or
+prior knowledge, without a diff tool call to back it up.

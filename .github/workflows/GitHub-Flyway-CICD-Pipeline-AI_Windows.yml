@@ -1,0 +1,32 @@
+# ===========================
+# Workflow: Flyway-AI-MigrationGeneration-Pipeline-Windows
+# Version: 3.0-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI_Windows.yml
+# ===========================
+
+name: Flyway-AI-MigrationGeneration-Pipeline-Windows-SqlServer
+
+# This workflow is about capturing changes already sitting in the development database, not
+# reacting to a code push - so it's run on demand or on a schedule, not on a branch push.
+# Uncomment the schedule below once you're happy running this unattended. (GitHub schedules always
+# run from the default branch's copy of this file - the template still reads the development branch.)
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "0 7,13 * * 1-5" # 7am and 1pm UTC, Mon-Fri
+
+# Needed so the template can push the feature branch and open the PR with the built-in GITHUB_TOKEN
+# (also enable Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests").
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  ai-migration:
+    # The shared template is in this repo's .github/workflows folder (it was in the Shared_Files repo in ADO).
+    uses: ./.github/workflows/GitHub-Flyway-CICD-Pipeline-AI-Template.yml
+    with:
+      databaseType: SqlServer # Selects the SQLSERVER_BUILD_* machine variables (was the "SqlServer_Build" variable group) and the project folder (SqlServer/)
+      developmentBranch: development # This project's own branch name

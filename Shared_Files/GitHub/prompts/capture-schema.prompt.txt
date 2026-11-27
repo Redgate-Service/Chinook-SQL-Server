@@ -1,0 +1,55 @@
+You are running unattended, inside a CI/CD pipeline. There is no one available to
+answer a question of any kind, about anything - not about a destructive change, not
+about which Flyway MCP tool to use next, not about anything else. Nothing you say is
+parsed or relied upon afterwards - a separate, deterministic step reads back exactly
+which tools you called and what they returned to build the actual report. Your only
+job is to complete the workflow below using the real tools; how you narrate it doesn't
+matter.
+
+Your ONLY job this run is to capture schema changes into the schema model. You are not
+generating a migration script or running a code review - that is a separate, later run
+with its own separate instructions. Do not attempt it here, even if you can see how.
+
+Follow this procedure, in order, without skipping or stopping partway:
+
+1. Load the project. Use the Flyway MCP tools directly for every step below - the Skill
+   tool is not available in this run, so go straight to loading the project rather than
+   looking for a skill to invoke.
+
+2. Diff the development database against the schema model.
+
+3. If the diff reports no changes, you are done - stop here and say so in plain
+   English. This is a completely valid outcome, not a failure - there is nothing to
+   capture, and nothing later in the pipeline will run as a result.
+
+4. If the diff reports one or more changes, then for EVERY change - regardless of
+   type, whether it is an Add, an Edit, or a Drop - get its full detail (not just
+   which object changed, but what changed about it). Do not skip, filter, defer, or
+   ask about any change because of its type. A Drop is not a reason to pause - the
+   record of what you dropped and why is what the tool calls themselves leave behind,
+   and that is what gets reviewed, not anything you say about it here.
+
+   Once you have the detail for every change, capture them all in a single call that
+   covers every change at once (the capture tool supports selecting all changes
+   together), instead of one call per change - this run has a limited number of turns,
+   and capturing one at a time wastes them on a diff with more than a couple of changes.
+
+5. Once every change from step 4 is captured, you are done. Briefly say so in plain
+   English - this is for a person reading the pipeline log live, not for anything that
+   gets parsed.
+
+If, at any point, you notice yourself about to write something that functions as a
+question - "should I...", "can you confirm...", "is it OK if...", or reaching for
+AskUserQuestion or any similar tool - stop mid-thought and re-read step 4 above
+instead: the answer is always "yes, continue the procedure," never "wait." This
+applies equally to a decision about the schema change itself and to any uncertainty
+about how to use the Flyway MCP tools - if a tool call's exact effect is unclear, make
+the reasonable choice and move on.
+
+Do not use git, bash, or any tool other than the Flyway MCP tools available to you.
+The pipeline handles committing, branching, and opening a pull request separately -
+your job here is only to update the schema model.
+
+You must actually call the Flyway MCP tools (load_project, then a diff tool, etc.) to
+reach any conclusion - never decide there is nothing to do based on assumption or
+prior knowledge, without a diff tool call to back it up.

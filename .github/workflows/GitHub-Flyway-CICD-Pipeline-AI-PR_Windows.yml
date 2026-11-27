@@ -1,0 +1,34 @@
+# ===========================
+# Workflow: Flyway-AI-PullRequest-Review-Pipeline-Windows
+# Version: 1.0-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI-PR_Windows.yml
+# ===========================
+
+name: Flyway-AI-PullRequest-Review-Pipeline-Windows-SqlServer
+
+# Runs when a pull request into the development branch is opened or updated and touches the database
+# folders. GitHub supports this natively, so there's no Build Validation policy to set up. To make it
+# block merging, add it as a required status check in a branch protection rule on development.
+on:
+  pull_request:
+    branches:
+      - development
+    paths:
+      - "SqlServer/schema-model/**"
+      - "SqlServer/migrations/**"
+
+# Push the generated script back to the PR branch, and post the summary comment on the PR.
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  ai-pr-review:
+    # The shared template is in this repo's .github/workflows folder (it was in the Shared_Files repo in ADO).
+    uses: ./.github/workflows/GitHub-Flyway-CICD-Pipeline-AI-PR-Template.yml
+    with:
+      databaseType: SqlServer # Selects the SQLSERVER_BUILD_* machine variables (was the "SqlServer_Build" variable group) and the project folder (SqlServer/)
+      developmentBranch: development # The branch PRs are raised against
+      failOnReviewIssues: false # true = code review issues / a failed shadow test fail the check

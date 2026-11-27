@@ -1,0 +1,172 @@
+# This is a best practice Flyway Enterprise workflow to help you get started with GitHub Actions and a Windows self-hosted runner
+
+# ===========================
+# Workflow Name: GitHub-Flyway-CICD-Pipeline-Build_Windows.yml
+# Version: 1.0.1-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-Build_Windows.yml
+# Description: GitHub Actions workflow for Windows self-hosted runners
+# ===========================
+
+name: Flyway-AutoPilot-Simple-Build-Pipeline-Windows
+
+on:
+  workflow_dispatch: # Manual only (was trigger: none / pr: none)
+
+# Step 1: Variables - NO GitHub secrets are used. Everything sensitive is read from environment variables
+# set on the self-hosted runner machine (run Shared_Files/GitHub/scripts/set-local-env.ps1 once to set them).
+### Global (was the 'ChinookGlobal' Variable Group) ###
+# "FLYWAY_EMAIL" / "FLYWAY_TOKEN" - Redgate PAT
+# "FLYWAY_AUTH_DISABLED" (Optional) - Set to true to skip the auth step
+# "FLYWAY_CLI_INSTALL"  (Optional) - Set to 'true' to enable a Flyway CLI validate and Install step
+### Build Stage (was 'SqlServer_Build') - machine variable prefix SQLSERVER_BUILD_ ###
+# "SQLSERVER_BUILD_TARGET_DATABASE_USERNAME" / "SQLSERVER_BUILD_TARGET_DATABASE_PASSWORD" - Leave blank if integratedSecurity utilized (default)
+# "SQLSERVER_BUILD_REPORT_DATABASE_USERNAME" / "SQLSERVER_BUILD_REPORT_DATABASE_PASSWORD" - SQL login used by the tSQLt steps (Invoke-Sqlcmd)
+# "SQLSERVER_BUILD_CUSTOM_PARAMS" - Optional - Custom Flyway Parameters for each Flyway command
+
+env:
+  # Step 2 - Runner: "runs-on: [self-hosted, windows]" below replaces the old AGENT_POOL.
+
+  BASELINE_VERSION: "001" # This should match the version number of your baseline script
+  FIRST_UNDO_SCRIPT: "002" # This should match the first undo version in your project
+
+  # Optional - Flyway CLI install check settings (step runs only when FLYWAY_CLI_INSTALL=true on the runner machine)
+  FLYWAY_VERSION: "Latest" # Examples - '11.0.0' for specific version. Or 'Latest' for latest version
+  FLYWAY_INSTALL_DIRECTORY: 'C:\FlywayCLI\' # The path on the runner machine where Flyway CLI will be installed
+
+  # Optional: Side Quest #2 - Using the Flyway Pipeline Integration - https://flyway.red-gate.com/ For More Details
+  FLYWAY_PUBLISH_RESULT: "false" # Set this value to true to enable Flyway Pipelines and track your releases centrally!
+  FLYWAY_DRIFT_ON_MIGRATE: "false" # Set this value to true to enable Flyway Pipelines drift detection and track your drift centrally!
+
+### End of Workflow Variables - No further changes required below this line for default workflow ###
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  Build: # Tip - The build stage is a great way of gaining quick early feedback about upcoming releases. It simply needs to point to an empty database to function.
+    name: Build Stage
+    runs-on: [self-hosted, windows]
+    env:
+      DATABASE_NAME: "Chinook_Build"
+      TARGET_ENVIRONMENT: "Build" # This variable refers to the environment name present in the Flyway Projects TOML file.
+      EXECUTE_BUILD: "true" # Turn to false to skip the build stage tasks
+      PUBLISH_ARTIFACTS: "true" # Turn to false to skip the artifact upload
+    steps:
+      # Checks out the whole ChinookSQL repo - the project is in SqlServer/, the shared rules, unit tests and scripts in Shared_Files/
+      - name: Checkout ChinookSQL
+        uses: actions/checkout@v4
+
+      # Local environment variables (SQLSERVER_BUILD_*), CLI install check, Flyway auth
+      - name: Flyway job setup
+        uses: ./.github/actions/flyway-job-setup
+        with:
+          env-prefix: SQLSERVER_BUILD
+          flyway-auth: ${{ env.EXECUTE_BUILD }}
+
+      # Step 2 - Migrate all scripts from the migration folder, to verify they can be deployed against an empty database. This is the quickest way to get feedback about problematic scripts
+      - name: Validate Migrate Scripts
+        if: env.EXECUTE_BUILD == 'true'
+        run: |
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway info migrate info "-environment=$env:TARGET_ENVIRONMENT" -cleanDisabled=false "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" -baselineOnMigrate=true "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" -provisionMode=reprovision "-reportEnabled=$env:FLYWAY_PUBLISH_RESULT" @customParams
+
+      # Step 2a - Create Check Report (Drift Detection - Using Deployed Snapshot)
+      - name: Flyway Check Report - Dryrun
+        run: |
+          $reportFile = "$env:GITHUB_WORKSPACE\SqlServer\reports\$($env:DATABASE_NAME)-CI-Run-$($env:GITHUB_RUN_NUMBER)-Check-Report.html"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway check -dryrun -environment=Prod "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" "-reportFilename=$reportFile" "-reportEnabled=true" "-check.rulesLocation=$env:GITHUB_WORKSPACE\Shared_Files\Rules" @customParams
+
+      # Step 2b - Create Check Report (Changes and Code Analysis)
+      - name: Flyway Check Report - Code Analysis
+        run: |
+          $reportFile = "$env:GITHUB_WORKSPACE\SqlServer\reports\$($env:DATABASE_NAME)-CI-Run-$($env:GITHUB_RUN_NUMBER)-Check-Report.html"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway check -changes -code -environment=Prod "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-check.buildEnvironment=$env:TARGET_ENVIRONMENT" "-environments.$($env:TARGET_ENVIRONMENT).user=$env:REPORT_DATABASE_USERNAME" "-environments.$($env:TARGET_ENVIRONMENT).password=$env:REPORT_DATABASE_PASSWORD" "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" "-reportFilename=$reportFile" "-check.rulesLocation=$env:GITHUB_WORKSPACE\Shared_Files\Rules" "-check.rulesConfig=$env:GITHUB_WORKSPACE\Shared_Files\sqlfluff.cfg" "-reportEnabled=true" @customParams
+
+      - name: Flyway - Install Unit Tests
+        run: |
+          $unitTests = "$env:GITHUB_WORKSPACE\Shared_Files\UnitTests"
+          $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+          flyway prepare deploy -environment=Build "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-workingDirectory=$unitTests" -prepare.source=schemaModel -prepare.target=Build -prepare.types=deploy "-prepare.scriptFilename=$unitTests\Artifact\D_UnitTestInstall.sql" -prepare.force=true "-configFiles=$unitTests\flyway.toml" "-schemaModelLocation=$unitTests\schema-model" @customParams
+
+      - name: Check Test Count
+        continue-on-error: true
+        run: |
+          $query = "SELECT COUNT(*) AS TestCount FROM tSQLt.Tests"
+          $result = Invoke-Sqlcmd -ServerInstance "localhost,1434" -Username "$env:REPORT_DATABASE_USERNAME" -Password "$env:REPORT_DATABASE_PASSWORD" -Database "Chinook_Build" -Query $query
+          Write-Host "Found $($result.TestCount) tSQLt test(s)"
+          if ($result.TestCount -eq 0) {
+              Write-Host "::warning::No tests found!"
+          }
+
+      # Powershell script to run all tSQLt Tests inside DB, as well as creating XML file for outputting results.
+      - name: Run tSQLt Tests
+        continue-on-error: true
+        run: |
+          $out = ""
+          Invoke-Sqlcmd -ServerInstance "localhost,1434" -Username "$env:REPORT_DATABASE_USERNAME" -Password "$env:REPORT_DATABASE_PASSWORD" -Database "Chinook_Build" -Query "BEGIN TRY EXEC tSQLt.RunAll END TRY BEGIN CATCH END CATCH; EXEC tSQLt.XmlResultFormatter" -MaxCharLength 1000000 | %{ $out = $out + $_[0] }
+          $out > "$env:GITHUB_WORKSPACE\Shared_Files\UnitTests\TestResults\DatabaseTestResults.junit.xml"
+
+      # Publish results (was PublishTestResults@2) - JUnit file as an artifact, plus a pass/fail table on the run summary page
+      - name: Publish Test Results
+        if: always()
+        continue-on-error: true
+        run: |
+          $file = "$env:GITHUB_WORKSPACE\Shared_Files\UnitTests\TestResults\DatabaseTestResults.junit.xml"
+          if (-not (Test-Path $file)) { Write-Host "::warning::No tSQLt results file found at $file"; exit 0 }
+          [xml]$xml = Get-Content -Raw $file
+          $cases = @($xml.SelectNodes("//testcase"))
+          $failed = @($cases | Where-Object { $_.failure -or $_.error })
+          $summary = @("## tSQLt Database Tests", "", "**$($cases.Count) test(s), $($failed.Count) failed**", "")
+          if ($failed.Count -gt 0) {
+            $summary += @("| Test class | Test | Message |", "|---|---|---|")
+            foreach ($c in $failed) {
+              $msg = if ($c.failure) { $c.failure.message } else { $c.error.message }
+              $summary += "| $($c.classname) | $($c.name) | $($msg -replace '\|', '\|' -replace "`r?`n", ' ') |"
+            }
+          }
+          $summary -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Upload Test Results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: tSQLt-Test-Results-${{ github.run_number }}
+          overwrite: true
+          path: Shared_Files/UnitTests/TestResults/DatabaseTestResults.junit.xml
+
+      # Step 4 (Optional) - Undo all relevant migrations using corresponding rollback script, to validate they can be run. This helps to reduce the chance the script will fail during a real life rollback scenario
+      # - name: Validate Undo Scripts
+      #   if: env.EXECUTE_BUILD == 'true'
+      #   continue-on-error: true
+      #   run: |
+      #     $customParams = @(-split "$env:CUSTOM_PARAMS" | Where-Object { $_ })
+      #     flyway info undo info "-environment=$env:TARGET_ENVIRONMENT" "-user=$env:TARGET_DATABASE_USERNAME" "-password=$env:TARGET_DATABASE_PASSWORD" "-configFiles=$env:GITHUB_WORKSPACE\SqlServer\flyway.toml" "-locations=filesystem:$env:GITHUB_WORKSPACE\SqlServer\migrations" "-target=$env:FIRST_UNDO_SCRIPT" @customParams
+
+      # Was PublishHtmlReport@1 - download the report from the run summary page
+      - name: Publish HTML Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flyway-CI-Check-Report-${{ github.run_number }}
+          overwrite: true
+          path: SqlServer/reports/${{ env.DATABASE_NAME }}-CI-Run-${{ github.run_number }}-Check-Report.html
+
+      # Publish all the validated Flyway Project files as a build artifact (was CopyFiles@2 + PublishBuildArtifacts@1)
+      - name: Publish Build Artifact
+        if: env.PUBLISH_ARTIFACTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flyway-CI-${{ github.run_number }}
+          overwrite: true
+          path: |
+            SqlServer/schema-model
+            SqlServer/migrations
+            SqlServer/reports
+            SqlServer/backups
+            SqlServer/flyway.toml
+            SqlServer/Filter.scpf

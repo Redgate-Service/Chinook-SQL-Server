@@ -1,0 +1,308 @@
+# ===========================
+# Workflow: Flyway-AI-PullRequest-Review-Pipeline-Windows (shared reusable workflow)
+# Version: 1.0-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI-PR-Template.yml
+# ===========================
+
+# Called by a database project's workflow on "pull_request" into the development branch - GitHub
+# supports PR triggers natively, so there's no Build Validation policy. See setup notes at the bottom.
+
+name: Flyway-AI-PullRequest-Review-Template
+
+on:
+  workflow_call:
+    inputs:
+      databaseType:
+        type: string # e.g. "SqlServer" - selects the <DATABASETYPE>_BUILD_* machine variables and the project folder
+        required: true
+      developmentBranch:
+        type: string
+        default: "development" # The only target branch this workflow accepts PRs for
+      failOnReviewIssues:
+        type: boolean
+        default: false # true = a code review issue or failed shadow test fails the check (blocks the PR if it's a required status check)
+
+### Same runner machine environment variables as the other AI workflow (no GitHub secrets): ###
+# FLYWAY_EMAIL / FLYWAY_TOKEN, FLYWAY_AUTH_DISABLED,
+# <DATABASETYPE>_BUILD_TARGET_DATABASE_USERNAME / _PASSWORD
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  RunAgent:
+    name: "AI - Migration for Pull Request"
+    timeout-minutes: 30 # Caps a hung AI process so it can't park the self-hosted runner indefinitely
+    runs-on: [self-hosted, windows] # Self-hosted: needs Flyway CLI + your AI CLI installed and authenticated
+    # The shadow database (e.g. Chinook_Shadow) is rebuilt by every diff and by test_migrate - so PR runs
+    # (and the other AI workflow) queue one at a time per database type instead of colliding.
+    concurrency:
+      group: flyway-shadow-${{ inputs.databaseType }}
+      cancel-in-progress: false
+    env:
+      SHARED_FILES_FOLDER: ${{ github.workspace }}\Shared_Files
+      PROJECT_FOLDER: ${{ github.workspace }}\${{ inputs.databaseType }}
+      DEVELOPMENT_BRANCH: ${{ inputs.developmentBranch }}
+      BOT_EMAIL: flyway-ai-bot@${{ inputs.databaseType }} # Identity generated commits are made as - used to skip re-runs on the bot's own commit
+
+      # Pull request details (were the System.PullRequest.* variables)
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_SOURCE_BRANCH: ${{ github.head_ref }}
+      PR_TARGET_BRANCH: ${{ github.base_ref }}
+      PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+
+      # --- AI agent configuration (tool-agnostic MCP + prompts; only the CLI syntax is Claude-specific) ---
+      AI_CLI_COMMAND: "claude"
+      AI_GENERATE_MODEL: "haiku"
+      AI_GENERATE_MAX_TURNS: "20"
+      PROMPTS_FOLDER: ${{ github.workspace }}\Shared_Files\GitHub\prompts
+      SCRIPTS_FOLDER: ${{ github.workspace }}\Shared_Files\GitHub\scripts
+
+    steps:
+      # Fails fast if this wasn't started by a PR - the steps below all depend on PR variables.
+      - name: Check this run is a pull request into ${{ inputs.developmentBranch }}
+        run: |
+          if ("$env:GITHUB_EVENT_NAME" -ne "pull_request") {
+            Write-Host "::error::This workflow only runs for pull requests - it was started by '$env:GITHUB_EVENT_NAME'. To capture changes from the development DATABASE, use the other AI workflow."
+            exit 1
+          }
+          if ($env:PR_TARGET_BRANCH -ne $env:DEVELOPMENT_BRANCH) {
+            Write-Host "::error::This PR targets '$env:PR_TARGET_BRANCH' but this workflow is set up for '$env:DEVELOPMENT_BRANCH'."
+            exit 1
+          }
+          # GITHUB_TOKEN can't push to a fork, and fork PRs shouldn't run on a self-hosted runner anyway.
+          if ($env:PR_HEAD_REPO -ne $env:GITHUB_REPOSITORY) {
+            Write-Host "::error::PR #$env:PR_NUMBER comes from a fork ($env:PR_HEAD_REPO) - this workflow only handles branches in $env:GITHUB_REPOSITORY."
+            exit 1
+          }
+          Write-Host "PR #$($env:PR_NUMBER): $env:PR_SOURCE_BRANCH -> $env:PR_TARGET_BRANCH"
+
+      # GitHub checks out a temporary merge of the PR by default. We want the branch itself, so the
+      # script we generate is committed ON TOP of the author's work and can be pushed straight back.
+      # Full history (fetch-depth 0) is needed to find where the branch left development.
+      - name: Checkout repo (PR source branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+
+      - name: Switch to the PR source branch
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          $source = $env:PR_SOURCE_BRANCH
+          $target = $env:PR_TARGET_BRANCH
+          git fetch origin "+refs/heads/${source}:refs/remotes/origin/${source}" "+refs/heads/${target}:refs/remotes/origin/${target}"
+          git checkout -B $source "origin/$source"
+          git config user.email "$env:BOT_EMAIL"
+          git config user.name "Flyway AI Agent"
+          Write-Host "On branch $source at $(git rev-parse --short HEAD)"
+
+      # Was the "ChinookGlobal" + "<databaseType>_Build" variable groups. Also sets per-run file paths
+      # (the names deliberately match the other workflow so the shared scripts work unchanged).
+      - name: Load local environment variables
+        run: |
+          & "$env:SCRIPTS_FOLDER\import-local-env.ps1" -Prefix "${{ inputs.databaseType }}_BUILD"
+          @(
+            "CLAUDE_GENERATE_RAW_OUTPUT_FILE=$env:RUNNER_TEMP\claude-generate-raw-output.json",
+            "CLAUDE_GENERATE_TRANSCRIPT_FILE=$env:RUNNER_TEMP\claude-generate-transcript.jsonl",
+            "ARTIFACT_STAGING_DIRECTORY=$env:RUNNER_TEMP\staging"
+          ) | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+
+      # Fails fast if the workspace isn't clean, so generated files can't be confused with leftovers.
+      - name: Preflight - Verify Clean Working Tree
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Host "::error::Working tree is not clean after checkout:"
+            Write-Host $dirty
+            exit 1
+          }
+
+      # SQL-auth only (PostgreSQL/MySQL/Oracle) - skips itself for SqlServer Integrated Security.
+      # Only the SHADOW environment is configured: this workflow never needs the development
+      # database, so it is deliberately not given credentials for it. The password is never written
+      # to disk - only Flyway's own "${env.DB_PASSWORD}" placeholder.
+      - name: Write flyway.user.toml (SQL-auth credentials, shadow only)
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          DB_USERNAME: ${{ env.TARGET_DATABASE_USERNAME }}
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:DB_PASSWORD)) {
+            Write-Host "No SQL-auth credentials configured for this database type - skipping flyway.user.toml (expected for Windows Integrated Security)."
+          } else {
+            $lines = @(
+              "[environments.shadow]",
+              "user = `"$env:DB_USERNAME`"",
+              'password = "${env.DB_PASSWORD}"'
+            )
+            $lines -join "`n" | Set-Content -Path "flyway.user.toml" -Encoding utf8
+            Write-Host "flyway.user.toml written - password references the DB_PASSWORD environment variable, not a literal value."
+          }
+
+      # Flyway licence authentication (skip if FLYWAY_AUTH_DISABLED=true, e.g. the runner is already authenticated)
+      - name: Flyway Authentication
+        if: env.FLYWAY_AUTH_DISABLED != 'true'
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: flyway auth -IAgreeToTheEula "-email=$env:FLYWAY_EMAIL" "-token=$env:FLYWAY_TOKEN"
+
+      # Step 1 - No AI: git works out what this PR changed and sets PR_SCENARIO
+      # (generate / migration_only / nothing) which decides everything below.
+      - name: Detect what this PR changed (schema model / migrations)
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: '& "$env:SCRIPTS_FOLDER\detect-pr-changes.ps1"'
+
+      - name: Nothing to do - no database changes, or already handled by the previous run
+        if: success() && env.PR_SCENARIO == 'nothing'
+        run: Write-Host "Either this PR doesn't touch schema-model/ or migrations/, or the latest commit is the bot's own (already reviewed by the previous run). Skipping the rest of the job."
+
+      # Step 2a - Schema model changed: the AI diffs migrations vs schema model, generates a script for
+      # anything not yet covered (or leaves the author's script alone if it already is), then code-reviews.
+      # No capture tools - the schema model came from the author's branch and must not be rewritten.
+      - name: AI Agent - Generate (if needed) and Review Migration (MCP)
+        if: success() && env.PR_SCENARIO == 'generate'
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          & "$env:SCRIPTS_FOLDER\run-flyway-agent-step.ps1" `
+            -PromptFile "$env:PROMPTS_FOLDER\pr-generate-and-review.prompt.txt" `
+            -TranscriptFile "$env:CLAUDE_GENERATE_TRANSCRIPT_FILE" `
+            -RawOutputFile "$env:CLAUDE_GENERATE_RAW_OUTPUT_FILE" `
+            -AllowedTools "mcp__flyway__load_project,mcp__flyway__reload_project,mcp__flyway__create_diff_migrations,mcp__flyway__generate_migrations,mcp__flyway__review_code,mcp__flyway__test_migrate" `
+            -DisallowedTools "Skill,Bash,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,Task,WebFetch,WebSearch,AskUserQuestion,mcp__flyway__create_diff_schema_model,mcp__flyway__get_diff_details,mcp__flyway__update_schema_model" `
+            -MaxTurns "$env:AI_GENERATE_MAX_TURNS" `
+            -Model "$env:AI_GENERATE_MODEL" `
+            -RunContext "Migration script(s) added or changed in this pull request: $env:PR_MIGRATION_FILES"
+
+      # Step 2b - Migration changed but schema model didn't: review only. Generation is blocked at the
+      # tool level, because a diff here would try to reverse the author's hand-written script.
+      - name: AI Agent - Review Existing Migration (MCP, review only)
+        if: success() && env.PR_SCENARIO == 'migration_only'
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          & "$env:SCRIPTS_FOLDER\run-flyway-agent-step.ps1" `
+            -PromptFile "$env:PROMPTS_FOLDER\pr-review-existing.prompt.txt" `
+            -TranscriptFile "$env:CLAUDE_GENERATE_TRANSCRIPT_FILE" `
+            -RawOutputFile "$env:CLAUDE_GENERATE_RAW_OUTPUT_FILE" `
+            -AllowedTools "mcp__flyway__load_project,mcp__flyway__reload_project,mcp__flyway__review_code,mcp__flyway__test_migrate" `
+            -DisallowedTools "Skill,Bash,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,Task,WebFetch,WebSearch,AskUserQuestion,mcp__flyway__create_diff_migrations,mcp__flyway__generate_migrations,mcp__flyway__create_diff_schema_model,mcp__flyway__get_diff_details,mcp__flyway__update_schema_model" `
+            -MaxTurns "$env:AI_GENERATE_MAX_TURNS" `
+            -Model "$env:AI_GENERATE_MODEL" `
+            -RunContext "Migration script(s) added or changed in this pull request: $env:PR_MIGRATION_FILES"
+
+      - name: Publish Agent Transcript (for debugging)
+        if: always() && (env.PR_SCENARIO == 'generate' || env.PR_SCENARIO == 'migration_only')
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Agent-PR-Transcript-${{ github.run_number }}
+          overwrite: true
+          if-no-files-found: ignore
+          path: ${{ env.CLAUDE_GENERATE_TRANSCRIPT_FILE }}
+
+      # Step 3 - (The shadow test is not a separate step: the agent calls the Flyway MCP test_migrate tool
+      # as part of step 2, and the next step reads its result back from the transcript.)
+
+      # Step 4 - Extract the verified facts (same script as the other workflow - it switches to PR
+      # behaviour because PR_SCENARIO is set). Writes facts.json + the markdown report.
+      - name: Extract Verified Facts from Transcript
+        id: ParseResult
+        if: success() && (env.PR_SCENARIO == 'generate' || env.PR_SCENARIO == 'migration_only')
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: '& "$env:SCRIPTS_FOLDER\extract-verified-facts.ps1"'
+
+      # Step 5 - Short AI opinion on deployment risk, based on the facts above (same script as the other workflow).
+      - name: AI Agent - Assess Migration Viability
+        id: ViabilityAssessment
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: '& "$env:SCRIPTS_FOLDER\assess-migration-viability.ps1"'
+
+      # Step 6 - Commit a generated script back onto the PR branch. Only the migrations folder is
+      # added: the AI never changes the schema model in this workflow. If the author already wrote
+      # the script, there is nothing new and this step does nothing.
+      # Pushes made with GITHUB_TOKEN don't start another workflow run, so this cannot loop.
+      - name: Commit generated migration to the PR branch
+        if: success() && env.PR_SCENARIO == 'generate' && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          $facts = Get-Content -Raw -Path "$env:ARTIFACT_STAGING_DIRECTORY\AIReport\facts.json" | ConvertFrom-Json
+          $source = $env:PR_SOURCE_BRANCH
+
+          git add migrations
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "No new migration files were generated (the migration already covered the schema model) - nothing to commit."
+            exit 0
+          }
+
+          git commit -m "AI-generated migration: $($facts.description)"
+          git push origin "HEAD:refs/heads/$source"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Could not push the generated migration to $source. Check the calling workflow grants 'contents: write' and that no branch protection rule blocks pushes to $source."
+            exit 1
+          }
+          $sha = git rev-parse --short HEAD
+          Add-Content -Path $env:GITHUB_ENV -Value "PR_PUSH_NOTE=Committed to this branch as $sha - please pull before making further changes." -Encoding utf8
+          Write-Host "Pushed $sha to $source."
+
+      # Step 7 - Post (or update) the single summary comment on the PR.
+      - name: Update the pull request with the summary
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & "$env:SCRIPTS_FOLDER\post-pr-summary.ps1" `
+            -FactsFile "$env:ARTIFACT_STAGING_DIRECTORY\AIReport\facts.json" `
+            -ChangesFile "$env:PR_CHANGES_FILE" `
+            -PushNote "$env:PR_PUSH_NOTE"
+
+      - name: Publish AI Migration Report
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Migration-Report-${{ github.run_number }}
+          overwrite: true
+          path: ${{ env.ARTIFACT_STAGING_DIRECTORY }}\AIReport
+
+      # Optional hard gate (input failOnReviewIssues) - otherwise the PR comment is the gate.
+      - name: Fail the check - code review issues or failed shadow test
+        if: success() && inputs.failOnReviewIssues && env.MIGRATION_STATUS == 'issues_found'
+        run: |
+          Write-Host "::error::Issues were found - see the summary comment on the pull request. failOnReviewIssues is true, so this fails the check."
+          exit 1
+
+      # Deletes the credentials file written earlier - runs even on failure.
+      - name: Remove flyway.user.toml
+        if: always()
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          if (Test-Path "flyway.user.toml") {
+            Remove-Item -Path "flyway.user.toml" -Force
+            Write-Host "flyway.user.toml removed."
+          }
+
+# ===========================
+# ONE-TIME SETUP (required before this workflow will run)
+#
+# 0. Like the other AI template, this is never run directly. Each database project folder has a thin
+#    caller workflow that "uses:" it (see GitHub-Flyway-CICD-Pipeline-AI-PR_Windows.yml in this folder).
+# 1. The caller's "on: pull_request" (branches: development, paths: SqlServer/schema-model/** + SqlServer/migrations/**)
+#    is what starts it. To make it blocking, add the check as a required status check in a branch
+#    protection rule on development (start optional; require it once the team trusts it).
+# 2. The caller grants GITHUB_TOKEN "contents: write" (push the generated script to the PR branch) and
+#    "pull-requests: write" (comment on the PR). Branch protection on feature branches must allow
+#    GitHub Actions to push.
+# 3. Same runner prerequisites as the other AI workflow: Flyway CLI + AI CLI installed, Flyway
+#    authenticated, machine environment variables set, and `claude` run once interactively in the
+#    project checkout folder to accept the ".mcp.json: flyway" trust prompt.
+# 4. Pushes made with GITHUB_TOKEN don't trigger new workflow runs, so after the bot pushes a
+#    generated script the PR shows the checks from the run that pushed it. The next push by the
+#    author runs everything again.
+# ===========================

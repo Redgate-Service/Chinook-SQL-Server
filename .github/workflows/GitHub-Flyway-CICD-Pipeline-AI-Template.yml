@@ -1,0 +1,393 @@
+# ===========================
+# Workflow: Flyway-AI-MigrationGeneration-Pipeline-Windows (shared reusable workflow)
+# Version: 3.1-github
+# Author: Redgate Software Ltd
+# Last Updated: 2026-11-27
+# Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI-Template.yml
+# ===========================
+
+name: Flyway-AI-MigrationGeneration-Template
+
+on:
+  workflow_call:
+    inputs:
+      databaseType:
+        type: string # e.g. "SqlServer" - selects the <DATABASETYPE>_BUILD_* machine variables and the project folder
+        required: true
+      developmentBranch:
+        type: string
+        default: "development" # The branch this workflow reads from and opens its PR against
+
+### Settings come from environment variables on the self-hosted runner machine, NOT GitHub secrets: ###
+# FLYWAY_EMAIL / FLYWAY_TOKEN - only needed if Flyway isn't already authenticated on the runner
+# FLYWAY_AUTH_DISABLED - set true to skip Flyway auth (runner is pre-authenticated)
+# <DATABASETYPE>_BUILD_TARGET_DATABASE_USERNAME / _PASSWORD - e.g. SQLSERVER_BUILD_TARGET_DATABASE_PASSWORD
+#   (leave blank for Windows Integrated Security)
+# See GitHub/scripts/import-local-env.ps1 and set-local-env.ps1.
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  RunAgent:
+    name: "AI - Generate & Review Migration"
+    timeout-minutes: 30 # Caps a hung AI process/tool call so it can't park the self-hosted runner indefinitely
+    runs-on: [self-hosted, windows] # Self-hosted runner required - this is where Flyway CLI + your AI CLI tool must already be installed and licensed/authenticated
+    # The Flyway MCP server rebuilds the shared shadow database on every diff - never run two at once.
+    concurrency:
+      group: flyway-shadow-${{ inputs.databaseType }}
+      cancel-in-progress: false
+    outputs:
+      MIGRATION_STATUS: ${{ steps.ParseResult.outputs.MIGRATION_STATUS }}
+    env:
+      # --- Project + branching ---
+      SHARED_FILES_FOLDER: ${{ github.workspace }}\Shared_Files # Shared folder holding this workflow's prompts and scripts
+      PROJECT_FOLDER: ${{ github.workspace }}\${{ inputs.databaseType }} # The database project folder in this repo
+      DEVELOPMENT_BRANCH: ${{ inputs.developmentBranch }}
+      FEATURE_BRANCH_PREFIX: "ai-migration"
+
+      # --- AI agent configuration ---
+      # Swap AI_CLI_COMMAND for whatever your business standardizes on - the MCP server and the
+      # prompt below are tool-agnostic; only the invocation syntax changes (e.g. Copilot CLI, Cursor CLI, Gemini CLI).
+      AI_CLI_COMMAND: "claude"
+      # Capture and generate+review run as two separate AI calls, each with its own model and turn budget.
+      AI_CAPTURE_MODEL: "haiku"
+      AI_GENERATE_MODEL: "haiku"
+      AI_CAPTURE_MAX_TURNS: "30" # Sized for a diff touching ~20 objects
+      AI_GENERATE_MAX_TURNS: "20"
+      PROMPTS_FOLDER: ${{ github.workspace }}\Shared_Files\GitHub\prompts # Prompt text for the AI steps
+      SCRIPTS_FOLDER: ${{ github.workspace }}\Shared_Files\GitHub\scripts # PowerShell scripts used by the AI steps
+
+    steps:
+      # The whole repo (the database project folder plus Shared_Files) - always the development branch,
+      # whichever branch the workflow was started from. checkout's default clean wipes leftovers from a previous run.
+      - name: Checkout repo (development branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.developmentBranch }}
+
+      # Was the "ChinookGlobal" + "<databaseType>_Build" variable groups. Also sets the per-run file
+      # paths under RUNNER_TEMP (emptied at the start and end of every job).
+      - name: Load local environment variables
+        run: |
+          & "$env:SCRIPTS_FOLDER\import-local-env.ps1" -Prefix "${{ inputs.databaseType }}_BUILD"
+          @(
+            "CLAUDE_CAPTURE_RAW_OUTPUT_FILE=$env:RUNNER_TEMP\claude-capture-raw-output.json",   # Run stats (duration/cost/tokens) for the capture step
+            "CLAUDE_CAPTURE_TRANSCRIPT_FILE=$env:RUNNER_TEMP\claude-capture-transcript.jsonl",  # Full transcript of the capture step
+            "CLAUDE_GENERATE_RAW_OUTPUT_FILE=$env:RUNNER_TEMP\claude-generate-raw-output.json", # Run stats for the generate step
+            "CLAUDE_GENERATE_TRANSCRIPT_FILE=$env:RUNNER_TEMP\claude-generate-transcript.jsonl", # Full transcript of the generate step
+            "ARTIFACT_STAGING_DIRECTORY=$env:RUNNER_TEMP\staging"                               # Where the AI report (facts.json etc.) is written
+          ) | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+
+      # Fails fast if the workspace isn't clean, before diffing the database.
+      - name: Preflight - Verify Clean Working Tree
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Host "::error::Working tree is not clean after checkout - a previous run may have left uncommitted changes behind, which would make this run's schema diff look empty even though real changes are pending:"
+            Write-Host $dirty
+            exit 1
+          }
+
+      # Writes credentials for SQL-auth databases (PostgreSQL/MySQL/Oracle) - not needed for
+      # SqlServer's Windows Integrated Security, so this step skips itself there. The password
+      # itself is never written to disk as plain text - only Flyway's own "${env.DB_PASSWORD}"
+      # placeholder, which Flyway resolves from the real environment variable at connection time.
+      - name: Write flyway.user.toml (SQL-auth credentials)
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          DB_USERNAME: ${{ env.TARGET_DATABASE_USERNAME }}
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:DB_PASSWORD)) {
+            Write-Host "No SQL-auth credentials configured for this database type - skipping flyway.user.toml (expected for Windows Integrated Security)."
+          } else {
+            $lines = @(
+              "[environments.development]",
+              "user = `"$env:DB_USERNAME`"",
+              'password = "${env.DB_PASSWORD}"',
+              "",
+              "[environments.shadow]",
+              "user = `"$env:DB_USERNAME`"",
+              'password = "${env.DB_PASSWORD}"'
+            )
+            $lines -join "`n" | Set-Content -Path "flyway.user.toml" -Encoding utf8
+            Write-Host "flyway.user.toml written - password references the DB_PASSWORD environment variable, not a literal value."
+          }
+
+      # Step 1 - Flyway License Authentication (skip if FLYWAY_AUTH_DISABLED=true, e.g. the demo box is already authenticated)
+      - name: Flyway Authentication
+        if: env.FLYWAY_AUTH_DISABLED != 'true'
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: flyway auth -IAgreeToTheEula "-email=$env:FLYWAY_EMAIL" "-token=$env:FLYWAY_TOKEN"
+
+      # Step 2 - Runs the AI agent to capture schema changes into the schema model.
+      - name: AI Agent - Capture Schema Model Changes (MCP)
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          # Supplies the password Flyway resolves from flyway.user.toml's placeholder above.
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          & "$env:SCRIPTS_FOLDER\run-flyway-agent-step.ps1" `
+            -PromptFile "$env:PROMPTS_FOLDER\capture-schema.prompt.txt" `
+            -TranscriptFile "$env:CLAUDE_CAPTURE_TRANSCRIPT_FILE" `
+            -RawOutputFile "$env:CLAUDE_CAPTURE_RAW_OUTPUT_FILE" `
+            -AllowedTools "mcp__flyway__load_project,mcp__flyway__reload_project,mcp__flyway__create_diff_schema_model,mcp__flyway__get_diff_details,mcp__flyway__update_schema_model" `
+            -DisallowedTools "Skill,Bash,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,Task,WebFetch,WebSearch,AskUserQuestion,mcp__flyway__create_diff_migrations,mcp__flyway__generate_migrations,mcp__flyway__review_code" `
+            -MaxTurns "$env:AI_CAPTURE_MAX_TURNS" `
+            -Model "$env:AI_CAPTURE_MODEL"
+
+      - name: Publish Capture Transcript (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Agent-Capture-Transcript-${{ github.run_number }}
+          overwrite: true
+          if-no-files-found: ignore
+          path: ${{ env.CLAUDE_CAPTURE_TRANSCRIPT_FILE }}
+
+      # Step 3 - Checks whether anything was captured; skips the rest of the job if not.
+      - name: Extract Capture Facts
+        id: CaptureResult
+        working-directory: ${{ env.PROJECT_FOLDER }} # Must run inside the database repo - it shells out to `git status` against schema-model
+        run: '& "$env:SCRIPTS_FOLDER\extract-capture-facts.ps1"'
+
+      # Step 4 - Runs the AI agent again to generate the migration script and review it.
+      - name: AI Agent - Create Migration Script (MCP)
+        if: success() && env.CAPTURE_STATUS == 'captured'
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        env:
+          # Same as the capture step above - supplies the database password.
+          DB_PASSWORD: ${{ env.TARGET_DATABASE_PASSWORD }}
+        run: |
+          & "$env:SCRIPTS_FOLDER\run-flyway-agent-step.ps1" `
+            -PromptFile "$env:PROMPTS_FOLDER\generate-migration.prompt.txt" `
+            -TranscriptFile "$env:CLAUDE_GENERATE_TRANSCRIPT_FILE" `
+            -RawOutputFile "$env:CLAUDE_GENERATE_RAW_OUTPUT_FILE" `
+            -AllowedTools "mcp__flyway__load_project,mcp__flyway__reload_project,mcp__flyway__create_diff_migrations,mcp__flyway__generate_migrations,mcp__flyway__review_code" `
+            -DisallowedTools "Skill,Bash,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,Task,WebFetch,WebSearch,AskUserQuestion,mcp__flyway__create_diff_schema_model,mcp__flyway__get_diff_details,mcp__flyway__update_schema_model" `
+            -MaxTurns "$env:AI_GENERATE_MAX_TURNS" `
+            -Model "$env:AI_GENERATE_MODEL"
+
+      - name: Publish Generate Transcript (for debugging)
+        if: always() && env.CAPTURE_STATUS == 'captured'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Agent-Generate-Transcript-${{ github.run_number }}
+          overwrite: true
+          if-no-files-found: ignore
+          path: ${{ env.CLAUDE_GENERATE_TRANSCRIPT_FILE }}
+
+      # Step 5 - Extracts the verified facts about what was generated and reviewed.
+      - name: Extract Verified Facts from Transcript
+        id: ParseResult
+        if: success() && env.CAPTURE_STATUS == 'captured'
+        working-directory: ${{ env.PROJECT_FOLDER }} # Must run inside the database repo - it shells out to `git status` against schema-model/migrations
+        run: '& "$env:SCRIPTS_FOLDER\extract-verified-facts.ps1"'
+
+      # Step 6 - A short AI-written opinion on deployment risk, based on the facts above.
+      - name: AI Agent - Assess Migration Viability
+        id: ViabilityAssessment
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: '& "$env:SCRIPTS_FOLDER\assess-migration-viability.ps1"'
+
+      - name: Publish AI Migration Report
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Migration-Report-${{ github.run_number }}
+          overwrite: true
+          path: ${{ env.ARTIFACT_STAGING_DIRECTORY }}\AIReport
+
+      # Show the report on the run's summary page too.
+      - name: Add AI Migration Report to run summary
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        run: Get-Content -Raw "$env:ARTIFACT_STAGING_DIRECTORY\AIReport\migration-report.md" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      # Publishes the generated files for the next job to download.
+      - name: Publish Generated Migration Files
+        if: success() && (env.MIGRATION_STATUS == 'clean' || env.MIGRATION_STATUS == 'issues_found')
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeneratedMigration-${{ github.run_number }}
+          overwrite: true
+          include-hidden-files: true
+          path: |
+            ${{ inputs.databaseType }}/schema-model
+            ${{ inputs.databaseType }}/migrations
+
+      # Deletes the credentials file written earlier - runs even on failure.
+      - name: Remove flyway.user.toml
+        if: always()
+        working-directory: ${{ env.PROJECT_FOLDER }}
+        run: |
+          if (Test-Path "flyway.user.toml") {
+            Remove-Item -Path "flyway.user.toml" -Force
+            Write-Host "flyway.user.toml removed."
+          }
+
+  # Was the ManualValidation@0 server job. Only runs when issues were found. Add Required reviewers to
+  # the "ai-migration-approval" environment in the CALLING repo (Settings > Environments) so this pauses
+  # for a human - without reviewers it passes straight through. Rejecting it stops the run here,
+  # without creating a branch or PR.
+  ApprovalGate:
+    name: "Approval Gate (only runs if issues were found)"
+    needs: RunAgent
+    if: needs.RunAgent.outputs.MIGRATION_STATUS == 'issues_found'
+    runs-on: [self-hosted, windows]
+    environment: ai-migration-approval
+    timeout-minutes: 5
+    steps:
+      - name: Approval granted - Code Review Issues Found
+        run: Write-Host "Approved despite code review issues - see the AI-Migration-Report-${{ github.run_number }} artifact. A PR will be raised for human review."
+
+  BranchAndPR:
+    name: "Raise PR for Human Review"
+    needs: [RunAgent, ApprovalGate]
+    # Continues unless the approval gate was rejected (skipped = no issues, so no approval needed).
+    if: ${{ !cancelled() && (needs.RunAgent.outputs.MIGRATION_STATUS == 'clean' || needs.RunAgent.outputs.MIGRATION_STATUS == 'issues_found') && (needs.ApprovalGate.result == 'success' || needs.ApprovalGate.result == 'skipped') }}
+    timeout-minutes: 10 # Just git operations and one REST call - shouldn't ever need more than this
+    runs-on: [self-hosted, windows]
+    env:
+      PROJECT_FOLDER: ${{ github.workspace }}\${{ inputs.databaseType }}
+      DEVELOPMENT_BRANCH: ${{ inputs.developmentBranch }}
+      FEATURE_BRANCH_PREFIX: "ai-migration"
+      BOT_EMAIL: flyway-ai-bot@${{ inputs.databaseType }}
+    steps:
+      # Push access comes from the job's GITHUB_TOKEN (permissions: contents: write in the caller).
+      - name: Checkout repo (development branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.developmentBranch }}
+
+      # Downloads the migration files generated in the previous job.
+      - name: Download Generated Migration Files
+        uses: actions/download-artifact@v4
+        with:
+          name: GeneratedMigration-${{ github.run_number }}
+          path: ${{ runner.temp }}/GeneratedMigration
+
+      # Downloads the AI-generated report and structured facts about the migration.
+      - name: Download AI Facts
+        uses: actions/download-artifact@v4
+        with:
+          name: AI-Migration-Report-${{ github.run_number }}
+          path: ${{ runner.temp }}/AIReport
+
+      # Replaces schema-model/migrations with the downloaded versions, including any deletions.
+      - name: Restore Generated Migration Files into Working Copy (mirrors deletions too)
+        run: |
+          $artifactRoot = "$env:RUNNER_TEMP\GeneratedMigration"
+          foreach ($folder in @("schema-model", "migrations")) {
+            $destPath = Join-Path $env:PROJECT_FOLDER $folder
+            if (Test-Path $destPath) { Remove-Item -Path $destPath -Recurse -Force }
+            $sourcePath = Join-Path $artifactRoot $folder
+            if (Test-Path $sourcePath) {
+              Copy-Item -Path $sourcePath -Destination $destPath -Recurse -Force
+            } else {
+              Write-Host "::warning::No '$folder' folder found in the downloaded artifact - nothing to restore for it (expected if this migration didn't touch it)."
+            }
+          }
+
+      - name: Create branch, commit generated migration, push
+        working-directory: ${{ env.PROJECT_FOLDER }} # The database project repo - what actually gets committed and pushed
+        run: |
+          $facts = Get-Content -Raw -Path "$env:RUNNER_TEMP\AIReport\facts.json" | ConvertFrom-Json
+
+          # Builds a readable branch name from the migration description, e.g. ai-migration/add-offers-table-20260817-1432
+          function ConvertTo-Slug($text) {
+            if ([string]::IsNullOrWhiteSpace($text)) { return "migration" }
+            $slug = $text.ToLower() -replace '[^a-z0-9]+', '-'
+            $slug = $slug.Trim('-')
+            if ($slug.Length -gt 50) { $slug = $slug.Substring(0, 50).Trim('-') }
+            if ([string]::IsNullOrWhiteSpace($slug)) { return "migration" }
+            return $slug
+          }
+
+          $slug = ConvertTo-Slug $facts.description
+          $timestamp = Get-Date -Format "yyyyMMdd-HHmm"
+          $branchPrefix = if ($facts.status -eq "issues_found") { "$env:FEATURE_BRANCH_PREFIX/needs-review" } else { "$env:FEATURE_BRANCH_PREFIX" }
+          $branchName = "$branchPrefix/$slug-$timestamp"
+
+          git config user.email "$env:BOT_EMAIL"
+          git config user.name "Flyway AI Agent"
+
+          git checkout -b $branchName
+          git add schema-model migrations
+          git status
+          git commit -m "AI-generated migration: $($facts.description)"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Nothing to commit - the generated files match $env:DEVELOPMENT_BRANCH already."; exit 1 }
+          git push origin $branchName
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Could not push $branchName - check the calling workflow grants 'contents: write'."; exit 1 }
+
+          Add-Content -Path $env:GITHUB_ENV -Value "FEATURE_BRANCH_NAME=$branchName" -Encoding utf8
+
+      # Opens a pull request via the GitHub REST API, using the facts.json report.
+      - name: Open pull request into development
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $facts = Get-Content -Raw -Path "$env:RUNNER_TEMP\AIReport\facts.json" | ConvertFrom-Json
+
+          $titlePrefix = if ($facts.status -eq "issues_found") { "[Approved despite review issues] " } else { "" }
+          $titleSuffix = if ($facts.objectsTouched) { " ($($facts.objectsTouched))" } else { "" }
+          if ($facts.hasDestructiveChanges) { $titlePrefix = "[Contains destructive change] $titlePrefix" }
+
+          $changesBullets = if ($facts.changes.Count -gt 0) { ($facts.changes | ForEach-Object { "- $_" }) -join "`n" } else { "- (none)" }
+          $issuesBullets = if ($facts.issues.Count -gt 0) { ($facts.issues | ForEach-Object { "- $_" }) -join "`n" } else { "- No issues or warnings found." }
+          $destructiveBullets = if ($facts.destructiveChanges.Count -gt 0) { ($facts.destructiveChanges | ForEach-Object { "- $_" }) -join "`n" } else { "" }
+          $migrationFilesDisplay = $facts.migrationFiles -join ', '
+
+          # Destructive changes get their own banner up top, ahead of the general changes list.
+          $destructiveBanner = if ($facts.hasDestructiveChanges) { "`n`n**:warning: Contains a destructive change (drop):**`n$destructiveBullets" } else { "" }
+          $exceptionNote = if ($facts.status -eq "issues_found") { "`n`n---`n**:warning: This migration was approved despite code review issues being flagged** - see the issues listed above before merging." } else { "" }
+
+          # Two sections: the AI's opinion first, then what's verified by Flyway underneath it.
+          $descriptionText = "**Quick summary:** $($facts.quickSummary)$destructiveBanner`n`n---`n**AI viability assessment** (professional opinion, not a fact - weigh it, don't just trust it):`n`n$($facts.viabilityAssessment)`n`n---`n**Verified by Flyway** (unbiased - straight from the Flyway MCP tool calls, not from the AI's own narration):`n`n**Objects added/changed/dropped:**`n$changesBullets`n`n**Code review ($($facts.rulesChecked) rules checked):**`n$issuesBullets`n`n**Generated file(s):** $migrationFilesDisplay`n`n---`n**AI run stats:** $($facts.runStats.numTurns) turns, $($facts.runStats.durationSeconds)s, `$$($facts.runStats.totalCostUsd)`n$($facts.runStats.modelSummary)$exceptionNote`n`n---`nPlease review before merging - this PR was not merged automatically."
+
+          $title = "$($titlePrefix)AI-generated migration: $($facts.description)$titleSuffix"
+          if ($title.Length -gt 250) { $title = $title.Substring(0, 247) + "..." }
+
+          $body = @{
+            head  = "$env:FEATURE_BRANCH_NAME"
+            base  = "$env:DEVELOPMENT_BRANCH"
+            title = $title
+            body  = $descriptionText
+          } | ConvertTo-Json
+
+          $headers = @{
+            Authorization          = "Bearer $env:GH_TOKEN"
+            Accept                 = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          try {
+            $pr = Invoke-RestMethod -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/pulls" -Method Post -Headers $headers -Body $body -ContentType "application/json; charset=utf-8"
+          } catch {
+            Write-Host "::error::Could not open the pull request: $($_.ErrorDetails.Message). If this is a 403, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests' on the repo. The branch $env:FEATURE_BRANCH_NAME was pushed - you can open the PR by hand."
+            exit 1
+          }
+          Write-Host "Opened PR #$($pr.number): $($pr.html_url)"
+          "Opened PR [#$($pr.number)]($($pr.html_url)) from ``$env:FEATURE_BRANCH_NAME``" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+# ===========================
+# ONE-TIME SETUP (required before this workflow will run)
+#
+# 0. This file is never run directly - each database project folder (SqlServer, and later
+#    PostgreSql/MySql/Oracle) has a thin caller workflow in this folder that "uses:" it.
+# 1. Repo Settings > Actions > General > Workflow permissions - tick "Allow GitHub Actions to create
+#    and approve pull requests" (the caller already grants contents/pull-requests write to GITHUB_TOKEN).
+# 2. Optional: create the "ai-migration-approval" environment with Required reviewers, so runs with
+#    code review issues pause for a human before a PR is raised.
+# 3. On the runner machine, under the account the runner service runs as: run `claude` once
+#    interactively in EACH database project's folder and accept the "New MCP server found in
+#    .mcp.json: flyway" trust prompt ("Use this and all future MCP servers in this project").
+#    The folder is <runner>\_work\ChinookSQL\ChinookSQL\<databaseType>. Required once per runner per
+#    project - skipping it is the most common cause of the AI Agent step failing with no output.
+# 4. Confirm Flyway is authenticated on the runner (or set FLYWAY_AUTH_DISABLED=true), and that
+#    your AI CLI of choice is installed and licensed there too. Set the machine environment
+#    variables with Shared_Files/GitHub/scripts/set-local-env.ps1.
+#
+# ===========================
