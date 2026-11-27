@@ -119,4 +119,4 @@ skipIntegrityChecksForForeignKeys = false
 transportClrDataTypesAsBinary = false
 
 [environments.Build]
-url = "jdbc:sqlserver://RG-APP-01:1433;authentication=sqlPassword;databaseName=Chinook_Build;encrypt=true;trustServerCertificate=true"
+url = "jdbc:sqlserver://RG-APP-01:1433;databaseName=Chinook_Build;encrypt=true;integratedSecurity=true;trustServerCertificate=true"

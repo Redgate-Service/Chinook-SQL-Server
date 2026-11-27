@@ -22,7 +22,7 @@ on:
 # "FLYWAY_CLI_INSTALL"  (Optional) - Set to 'true' to enable a Flyway CLI validate and Install step
 ### Build Stage (was 'SqlServer_Build') - machine variable prefix SQLSERVER_BUILD_ ###
 # "SQLSERVER_BUILD_TARGET_DATABASE_USERNAME" / "SQLSERVER_BUILD_TARGET_DATABASE_PASSWORD" - Leave blank if integratedSecurity utilized (default)
-# "SQLSERVER_BUILD_REPORT_DATABASE_USERNAME" / "SQLSERVER_BUILD_REPORT_DATABASE_PASSWORD" - SQL login used by the tSQLt steps (Invoke-Sqlcmd)
+# "SQLSERVER_BUILD_REPORT_DATABASE_USERNAME" / "SQLSERVER_BUILD_REPORT_DATABASE_PASSWORD" - Optional SQL login for the tSQLt steps (Invoke-Sqlcmd) - leave blank for Windows auth
 # "SQLSERVER_BUILD_CUSTOM_PARAMS" - Optional - Custom Flyway Parameters for each Flyway command
 
 env:
@@ -96,8 +96,10 @@ jobs:
       - name: Check Test Count
         continue-on-error: true
         run: |
+          # Windows Integrated Security (the runner service account) unless a SQL login is set on the machine
+          $sqlAuth = if ($env:REPORT_DATABASE_USERNAME) { @{ Username = $env:REPORT_DATABASE_USERNAME; Password = $env:REPORT_DATABASE_PASSWORD } } else { @{} }
           $query = "SELECT COUNT(*) AS TestCount FROM tSQLt.Tests"
-          $result = Invoke-Sqlcmd -ServerInstance "localhost,1434" -Username "$env:REPORT_DATABASE_USERNAME" -Password "$env:REPORT_DATABASE_PASSWORD" -Database "Chinook_Build" -Query $query
+          $result = Invoke-Sqlcmd -ServerInstance "RG-APP-01,1433" @sqlAuth -Database "Chinook_Build" -Query $query
           Write-Host "Found $($result.TestCount) tSQLt test(s)"
           if ($result.TestCount -eq 0) {
               Write-Host "::warning::No tests found!"
@@ -108,7 +110,8 @@ jobs:
         continue-on-error: true
         run: |
           $out = ""
-          Invoke-Sqlcmd -ServerInstance "localhost,1434" -Username "$env:REPORT_DATABASE_USERNAME" -Password "$env:REPORT_DATABASE_PASSWORD" -Database "Chinook_Build" -Query "BEGIN TRY EXEC tSQLt.RunAll END TRY BEGIN CATCH END CATCH; EXEC tSQLt.XmlResultFormatter" -MaxCharLength 1000000 | %{ $out = $out + $_[0] }
+          $sqlAuth = if ($env:REPORT_DATABASE_USERNAME) { @{ Username = $env:REPORT_DATABASE_USERNAME; Password = $env:REPORT_DATABASE_PASSWORD } } else { @{} }
+          Invoke-Sqlcmd -ServerInstance "RG-APP-01,1433" @sqlAuth -Database "Chinook_Build" -Query "BEGIN TRY EXEC tSQLt.RunAll END TRY BEGIN CATCH END CATCH; EXEC tSQLt.XmlResultFormatter" -MaxCharLength 1000000 | %{ $out = $out + $_[0] }
           $out > "$env:GITHUB_WORKSPACE\Shared_Files\UnitTests\TestResults\DatabaseTestResults.junit.xml"
 
       # Publish results (was PublishTestResults@2) - JUnit file as an artifact, plus a pass/fail table on the run summary page

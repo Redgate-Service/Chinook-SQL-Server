@@ -44,7 +44,7 @@ Security, which is the default in `flyway.toml`.
 | `FLYWAY_AUTH_DISABLED` | ChinookGlobal | `true` = runner account is already authenticated |
 | `FLYWAY_CLI_INSTALL` | ChinookGlobal | `true` = run the Flyway CLI install check |
 | `SQLSERVER_BUILD_TARGET_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Build | |
-| `SQLSERVER_BUILD_REPORT_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Build | SQL login for the tSQLt steps |
+| `SQLSERVER_BUILD_REPORT_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Build | Optional SQL login for the tSQLt steps - blank = Windows auth |
 | `SQLSERVER_TEST_TARGET_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Test | |
 | `SQLSERVER_TEST_REPORT_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Test | |
 | `SQLSERVER_PROD_TARGET_DATABASE_USERNAME` / `_PASSWORD` | SqlServer_Prod | |
