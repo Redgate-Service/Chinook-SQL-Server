@@ -9,7 +9,7 @@
 # Called by a database project's workflow on "pull_request" into the development branch - GitHub
 # supports PR triggers natively, so there's no Build Validation policy. See setup notes at the bottom.
 
-name: Flyway-AI-PullRequest-Review-Template
+name: Flyway - Shared Template - AI MCP Script Generation (PR Workflow)
 
 on:
   workflow_call:

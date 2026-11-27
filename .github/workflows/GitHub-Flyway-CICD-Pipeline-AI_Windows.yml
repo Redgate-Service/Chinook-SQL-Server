@@ -6,7 +6,7 @@
 # Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI_Windows.yml
 # ===========================
 
-name: Flyway-AI-MigrationGeneration-Pipeline-Windows-SqlServer
+name: Flyway - SqlServer - AI MCP Script Generation Pipeline (Dev DB Workflow)
 
 # This workflow is about capturing changes already sitting in the development database, not
 # reacting to a code push - so it's run on demand or on a schedule, not on a branch push.

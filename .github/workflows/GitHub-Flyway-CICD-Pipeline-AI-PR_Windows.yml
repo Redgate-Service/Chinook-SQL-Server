@@ -6,7 +6,7 @@
 # Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI-PR_Windows.yml
 # ===========================
 
-name: Flyway-AI-PullRequest-Review-Pipeline-Windows-SqlServer
+name: Flyway - SqlServer - AI MCP Script Generation Pipeline (PR Workflow)
 
 # Runs when a pull request into the development branch is opened or updated and touches the database
 # folders. GitHub supports this natively, so there's no Build Validation policy to set up. To make it

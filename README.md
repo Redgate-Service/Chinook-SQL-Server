@@ -12,14 +12,16 @@ runner. This is the GitHub version of the Azure DevOps `SqlServer` and `Shared_F
 
 ## Workflows
 
-| Workflow (`.github/workflows/`) | Was (ADO) | Runs when |
+Workflow names match the Azure DevOps pipeline names.
+
+| Name (GitHub Actions and ADO) | File (`.github/workflows/`) | Runs when |
 |---|---|---|
-| `GitHub-Flyway-CICD-Pipeline_Windows.yml` | `AzureDevOps-Flyway-CICD-Pipeline_Windows.yml` | Push to `main` touching `SqlServer/migrations/**`, or run by hand |
-| `GitHub-Flyway-CICD-Pipeline-Build_Windows.yml` | `AzureDevOps-Flyway-CICD-Pipeline-Build_Windows.yml` | Run by hand |
-| `GitHub-Flyway-CICD-Pipeline-AI_Windows.yml` | `AzureDevOps-Flyway-CICD-Pipeline-AI_Windows.yml` | Run by hand (schedule commented out) |
-| `GitHub-Flyway-CICD-Pipeline-AI-PR_Windows.yml` | `AzureDevOps-Flyway-CICD-Pipeline-AI-PR_Windows.yml` | PR into `development` touching `SqlServer/schema-model/**` or `SqlServer/migrations/**` |
-| `GitHub-Flyway-CICD-Pipeline-AI-Template.yml` | `Shared_Files/.../AzureDevOps-Flyway-CICD-Pipeline-AI-Template.yml` | Reusable - called by the AI workflow |
-| `GitHub-Flyway-CICD-Pipeline-AI-PR-Template.yml` | `Shared_Files/.../AzureDevOps-Flyway-CICD-Pipeline-AI-PR-Template.yml` | Reusable - called by the AI-PR workflow |
+| Flyway - SqlServer - Build and Release Pipeline | `GitHub-Flyway-CICD-Pipeline_Windows.yml` | Push to `main` touching `SqlServer/migrations/**`, or run by hand |
+| Flyway - SqlServer - Build Only Pipeline | `GitHub-Flyway-CICD-Pipeline-Build_Windows.yml` | Run by hand |
+| Flyway - SqlServer - AI MCP Script Generation Pipeline (PR Workflow) | `GitHub-Flyway-CICD-Pipeline-AI-PR_Windows.yml` | PR into `development` touching `SqlServer/schema-model/**` or `SqlServer/migrations/**` |
+| Flyway - SqlServer - AI MCP Script Generation Pipeline (Dev DB Workflow) | `GitHub-Flyway-CICD-Pipeline-AI_Windows.yml` | Run by hand (schedule commented out). Had no ADO pipeline set up |
+| Flyway - Shared Template - AI MCP Script Generation (Dev DB Workflow) | `GitHub-Flyway-CICD-Pipeline-AI-Template.yml` | Reusable - called by the Dev DB workflow, never run directly |
+| Flyway - Shared Template - AI MCP Script Generation (PR Workflow) | `GitHub-Flyway-CICD-Pipeline-AI-PR-Template.yml` | Reusable - called by the PR workflow, never run directly |
 
 To add another database type later (e.g. `PostgreSQL/`), add its project folder and its own caller workflows that
 pass `databaseType: PostgreSQL` to the same templates.

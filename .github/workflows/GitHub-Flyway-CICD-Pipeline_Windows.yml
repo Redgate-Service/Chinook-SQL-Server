@@ -9,7 +9,7 @@
 # Description: GitHub Actions workflow for Windows self-hosted runners
 # ===========================
 
-name: Flyway-AutoPilot-Simple-Pipeline-Windows
+name: Flyway - SqlServer - Build and Release Pipeline
 
 on:
   push:

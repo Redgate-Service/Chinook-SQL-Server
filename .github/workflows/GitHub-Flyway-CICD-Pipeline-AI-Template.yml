@@ -6,7 +6,7 @@
 # Last Update Notes: Converted from AzureDevOps-Flyway-CICD-Pipeline-AI-Template.yml
 # ===========================
 
-name: Flyway-AI-MigrationGeneration-Template
+name: Flyway - Shared Template - AI MCP Script Generation (Dev DB Workflow)
 
 on:
   workflow_call:
